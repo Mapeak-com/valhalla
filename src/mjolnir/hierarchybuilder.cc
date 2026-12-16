@@ -464,8 +464,7 @@ void FormTilesInNewLevel(const boost::property_tree::ptree& pt,
   constexpr size_t kDefaultMaxCacheSize = 1024 * 1024 * 1024; // GraphReader's default
   auto reader_config = pt.get_child("mjolnir");
   reader_config.put("max_cache_size",
-                    reader_config.get<size_t>("max_cache_size", kDefaultMaxCacheSize) /
-                        concurrency);
+                    reader_config.get<size_t>("max_cache_size", kDefaultMaxCacheSize) / concurrency);
 
   auto form = [&](size_t first_tile, size_t last_tile) {
     std::atomic<size_t> next_tile(first_tile);
@@ -480,9 +479,7 @@ void FormTilesInNewLevel(const boost::property_tree::ptree& pt,
           for (size_t tile = next_tile++; tile < last_tile; tile = next_tile++) {
             FormTiles(reader, new_to_old, old_to_new, tile_starts[tile], tile_starts[tile + 1]);
           }
-        } catch (...) {
-          errors[t] = std::current_exception();
-        }
+        } catch (...) { errors[t] = std::current_exception(); }
       });
     }
     for (auto& thread : threads) {
@@ -697,7 +694,6 @@ namespace mjolnir {
 void HierarchyBuilder::Build(const boost::property_tree::ptree& pt,
                              const std::string& new_to_old_file,
                              const std::string& old_to_new_file) {
-
 
   SCOPED_TIMER();
   // Construct GraphReader
