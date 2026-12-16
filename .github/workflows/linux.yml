@@ -1,6 +1,7 @@
 name: linux
 
 on:
+  workflow_call: {} # Keep for zstadler/valhalla
   push:
     paths-ignore:
       - "*.md"
