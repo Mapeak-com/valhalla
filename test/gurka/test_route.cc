@@ -298,9 +298,9 @@ protected:
       return historical;
     });
 
-    // tests below use saturday at 9am and thursday 4am (27 if for leap seconds)
-    size_t second_of_week_constrained = 5 * 24 * 60 * 60 + 9 * 60 * 60 + 27;
-    size_t second_of_week_freeflow = 3 * 24 * 60 * 60 + 4 * 60 * 60 + 27;
+    // tests below use saturday at 9am and thursday 4am
+    size_t second_of_week_constrained = 5 * 24 * 60 * 60 + 9 * 60 * 60;
+    size_t second_of_week_freeflow = 3 * 24 * 60 * 60 + 4 * 60 * 60;
     auto reader = test::make_clean_graphreader(map.config.get_child("mjolnir"));
     for (auto tile_id : reader->GetTileSet()) {
       auto tile = reader->GetGraphTile(tile_id);
@@ -1066,7 +1066,7 @@ TEST_F(DateTimeTest, DepartAt) {
     auto api = gurka::do_action(valhalla::Options::route, map_tz, {"A", "B"}, "auto",
                                 {{"/date_time/type", "1"}, {"/date_time/value", "2020-10-30T09:00"}});
     EXPECT_EQ(api.options().locations(0).date_time(), "2020-10-30T09:00");
-    EXPECT_EQ(api.options().locations(1).date_time(), "2020-10-30T09:21");
+    EXPECT_EQ(api.options().locations(1).date_time(), "2020-10-30T09:20");
     EXPECT_EQ(api.options().locations(0).time_zone_offset(), "+01:00");
     EXPECT_EQ(api.options().locations(1).time_zone_offset(), "+01:00");
   }
@@ -1102,7 +1102,7 @@ TEST_F(DateTimeTest, ArriveBy) {
     // one time zone crossing
     auto api = gurka::do_action(valhalla::Options::route, map_tz, {"A", "G"}, "auto",
                                 {{"/date_time/type", "2"}, {"/date_time/value", "2020-10-30T09:00"}});
-    EXPECT_EQ(api.options().locations(0).date_time(), "2020-10-30T09:37");
+    EXPECT_EQ(api.options().locations(0).date_time(), "2020-10-30T09:36");
     EXPECT_EQ(api.options().locations(1).date_time(), "2020-10-30T09:00");
     EXPECT_EQ(api.options().locations(0).time_zone_offset(), "+01:00");
     EXPECT_EQ(api.options().locations(1).time_zone_offset(), "+00:00");
@@ -1120,9 +1120,9 @@ TEST_F(DateTimeTest, ArriveBy) {
     // two time zone crossings
     auto api = gurka::do_action(valhalla::Options::route, map_tz, {"A", "G", "H", "B"}, "auto",
                                 {{"/date_time/type", "2"}, {"/date_time/value", "2020-10-30T09:00"}});
-    EXPECT_EQ(api.options().locations(0).date_time(), "2020-10-30T07:53");
-    EXPECT_EQ(api.options().locations(1).date_time(), "2020-10-30T07:16");
-    EXPECT_EQ(api.options().locations(2).date_time(), "2020-10-30T07:37");
+    EXPECT_EQ(api.options().locations(0).date_time(), "2020-10-30T07:50");
+    EXPECT_EQ(api.options().locations(1).date_time(), "2020-10-30T07:14");
+    EXPECT_EQ(api.options().locations(2).date_time(), "2020-10-30T07:36");
     EXPECT_EQ(api.options().locations(3).date_time(), "2020-10-30T09:00");
     EXPECT_EQ(api.options().locations(0).time_zone_offset(), "+01:00");
     EXPECT_EQ(api.options().locations(1).time_zone_offset(), "+00:00");

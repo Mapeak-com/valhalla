@@ -122,12 +122,6 @@ jobs:
         run: |
           sudo make -C build install
           make -C build package
-      
-      - name: Setup tmate session
-        uses: mxschmitt/action-tmate@v3
-        if: ${{ env.SETUP_TMATE == 'true' || failure() }}
-        with:
-          detached: true
 
   debug_build:
     name: debug
@@ -172,7 +166,7 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=Debug -DENABLE_COVERAGE=On -DCPACK_GENERATOR=DEB \
             -DENABLE_COMPILER_WARNINGS=On -DENABLE_WERROR=Off -DCMAKE_EXPORT_COMPILE_COMMANDS=On \
             -DCMAKE_CXX_FLAGS="-fuse-ld=lld" -DLOGGING_LEVEL=INFO -DENABLE_PYTHON_BINDINGS=On -DENABLE_NODE_BINDINGS=On \
-            -DBUILD_SHARED_LIBS=On
+            -DBUILD_SHARED_LIBS=On -DENABLE_OS_TZDB=ON
           make -C build -j$(nproc)
           make -C build -j$(nproc) utrecht_tiles
           make -C build -j$(nproc) tests gurka
@@ -206,12 +200,6 @@ jobs:
           fail_ci_if_error: true
           token: ${{ secrets.CODECOV_TOKEN }}
           verbose: true
-      
-      - name: Setup tmate session
-        uses: mxschmitt/action-tmate@v3
-        if: ${{ env.SETUP_TMATE == 'true' || failure() }}
-        with:
-          detached: true
 
   arm_build:
     continue-on-error: true # Keep for zstadler/valhalla
@@ -282,9 +270,3 @@ jobs:
       
       - name: Install Valhalla
         run: sudo make -C build install
-      
-      - name: Setup tmate session
-        uses: mxschmitt/action-tmate@v3
-        if: ${{ env.SETUP_TMATE == 'true' || failure() }}
-        with:
-          detached: true
