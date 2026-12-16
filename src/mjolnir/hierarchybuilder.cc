@@ -13,6 +13,9 @@
 
 #include <boost/property_tree/ptree.hpp>
 
+#include <algorithm>
+#include <atomic>
+#include <exception>
 #include <filesystem>
 #include <set>
 #include <stdexcept>
@@ -187,16 +190,12 @@ OldToNewNodes find_nodes(sequence<OldToNewNodes>& old_to_new, const GraphId& nod
   }
 }
 
-// Form tiles in the new level.
-void FormTilesInNewLevel(GraphReader& reader,
-                         const std::string& new_to_old_file,
-                         const std::string& old_to_new_file) {
-  SCOPED_TIMER();
-  // Use the sequence that associate new nodes to old nodes
-  sequence<NewToOldNode> new_to_old(new_to_old_file, false);
-
-  // Use the sorted sequence that associates old nodes to new nodes
-  sequence<OldToNewNodes> old_to_new(old_to_new_file, false);
+// Form the tiles of the new nodes in [begin, end), which must start and end on a tile boundary.
+void FormTiles(GraphReader& reader,
+               sequence<NewToOldNode>& new_to_old,
+               sequence<OldToNewNodes>& old_to_new,
+               size_t begin,
+               size_t end) {
 
   // lambda to indicate whether a directed edge should be included
   auto include_edge = [&old_to_new](const DirectedEdge* directededge, const GraphId& base_node,
@@ -227,14 +226,13 @@ void FormTilesInNewLevel(GraphReader& reader,
 
   // Iterate through the new nodes. They have been sorted by level so that
   // highway level is done first.
-  reader.Clear();
   bool added = false;
   uint8_t current_level = std::numeric_limits<uint8_t>::max();
   GraphId tile_id;
   std::hash<std::string> hasher;
   PointLL base_ll;
   GraphTileBuilder* tilebuilder = nullptr;
-  for (auto new_node = new_to_old.begin(); new_node != new_to_old.end(); new_node++) {
+  for (auto new_node = new_to_old.at(begin); new_node != new_to_old.at(end); new_node++) {
     // Get the node - check if a new tile
     GraphId nodea = (*new_node).new_node;
     if (nodea.tile_base() != tile_id) {
@@ -437,6 +435,69 @@ void FormTilesInNewLevel(GraphReader& reader,
   }
 }
 
+// Form tiles in the new level, one tile at a time on each of `concurrency` threads, each with its
+// own reader and its share of the tile cache. Highway and arterial tiles are all formed before
+// local ones, since a local tile replaces the base tile of the same id that they read.
+void FormTilesInNewLevel(const boost::property_tree::ptree& pt,
+                         const std::string& new_to_old_file,
+                         const std::string& old_to_new_file,
+                         const uint32_t concurrency) {
+  SCOPED_TIMER();
+  // Find where the nodes of each tile start; the tiles of the local level come last
+  std::vector<size_t> tile_starts;
+  size_t local_start = 0;
+  {
+    sequence<NewToOldNode> new_to_old(new_to_old_file, false);
+    GraphId tile_id;
+    size_t index = 0;
+    for (auto new_node = new_to_old.begin(); new_node != new_to_old.end(); new_node++, index++) {
+      GraphId nodea = (*new_node).new_node;
+      if (nodea.tile_base() != tile_id) {
+        tile_id = nodea.tile_base();
+        local_start += nodea.level() != TileHierarchy::levels().back().level;
+        tile_starts.push_back(index);
+      }
+    }
+    tile_starts.push_back(index);
+  }
+
+  constexpr size_t kDefaultMaxCacheSize = 1024 * 1024 * 1024; // GraphReader's default
+  auto reader_config = pt.get_child("mjolnir");
+  reader_config.put("max_cache_size",
+                    reader_config.get<size_t>("max_cache_size", kDefaultMaxCacheSize) /
+                        concurrency);
+
+  auto form = [&](size_t first_tile, size_t last_tile) {
+    std::atomic<size_t> next_tile(first_tile);
+    std::vector<std::exception_ptr> errors(concurrency);
+    std::vector<std::thread> threads;
+    for (uint32_t t = 0; t < concurrency; ++t) {
+      threads.emplace_back([&, t]() {
+        try {
+          GraphReader reader(reader_config);
+          sequence<NewToOldNode> new_to_old(new_to_old_file, false);
+          sequence<OldToNewNodes> old_to_new(old_to_new_file, false);
+          for (size_t tile = next_tile++; tile < last_tile; tile = next_tile++) {
+            FormTiles(reader, new_to_old, old_to_new, tile_starts[tile], tile_starts[tile + 1]);
+          }
+        } catch (...) {
+          errors[t] = std::current_exception();
+        }
+      });
+    }
+    for (auto& thread : threads) {
+      thread.join();
+    }
+    for (const auto& error : errors) {
+      if (error) {
+        std::rethrow_exception(error);
+      }
+    }
+  };
+  form(0, local_start);
+  form(local_start, tile_starts.size() - 1);
+}
+
 /**
  * Create node associations between "new" nodes placed into respective
  * hierarchy levels and the existing nodes on the base/local level. The
@@ -637,8 +698,6 @@ void HierarchyBuilder::Build(const boost::property_tree::ptree& pt,
                              const std::string& new_to_old_file,
                              const std::string& old_to_new_file) {
 
-  // TODO: thread this. Might be more possible now that we don't create
-  // shortcuts in the HierarchyBuilder
 
   SCOPED_TIMER();
   // Construct GraphReader
@@ -655,7 +714,8 @@ void HierarchyBuilder::Build(const boost::property_tree::ptree& pt,
 
   // Iterate through the hierarchy (from highway down to local) and build
   // new tiles
-  FormTilesInNewLevel(reader, new_to_old_file, old_to_new_file);
+  reader.Clear();
+  FormTilesInNewLevel(pt, new_to_old_file, old_to_new_file, concurrency);
 
   // Remove any base tiles that no longer have any data (nodes and edges
   // only exist on arterial and highway levels)
