@@ -36,12 +36,14 @@ jobs:
       - name: Configure
         run: cmake -B build -S . -DCMAKE_BUILD_TYPE=RelWithDebInfo
       - name: Build tests
-        run: cmake --build build -j$(nproc) --target way_node_index --target gurka_hierarchy_concurrency
+        run: cmake --build build -j$(nproc) --target way_node_index --target gurka_hierarchy_concurrency --target speed_assigner --target gurka_tracks_keep_lua_speed
       - name: Run tests
         working-directory: build
         run: |
           ./test/way_node_index
           ./test/gurka/gurka_hierarchy_concurrency
+          ./test/speed_assigner
+          ./test/gurka/gurka_tracks_keep_lua_speed
 
   build_images:
     runs-on: ubuntu-latest

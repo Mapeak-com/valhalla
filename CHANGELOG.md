@@ -1,5 +1,6 @@
 ## UNRELEASED
 * **Removed**
+   * BREAKING: removed `destonly` and `destonly_hgv` properties of the `/tile` edges layer, replaced by their `:fwd`/`:bwd` variants [#6551](https://github.com/valhalla/valhalla/pull/6551)
 * **Bug Fix**
    * FIXED: protect PointLL::PointAlongSegment against very close points [#6532](https://github.com/valhalla/valhalla/pull/6532)
    * FIXED: Turkish (tr-TR) narrative: remaining English phrases and grammar [#6525](https://github.com/valhalla/valhalla/pull/6525)
@@ -17,6 +18,7 @@
    * ADDED: Indonesian (`id-ID`) narrative language [#6596](https://github.com/valhalla/valhalla/pull/6596)
    * CHANGED: Index way nodes by node id instead of sorting them twice, for faster OSM node parsing [#6612](https://github.com/valhalla/valhalla/pull/6612)
    * CHANGED: Multithreaded `HierarchyBuilder` tile forming [#XXXX](https://github.com/valhalla/valhalla/pull/XXXX)
+   * ADDED: Per-direction destination-only [#6551](https://github.com/valhalla/valhalla/pull/6551)
 
 ## Release Date: 2026-11-16 Valhalla 3.9.3
 * **Removed**
@@ -72,6 +74,7 @@
    * ADDED: `use_curvature` costing option for motorcycle costing [#6449](https://github.com/valhalla/valhalla/pull/6449)
    * ADDED: detailed documentation for `/locate` [#6471](https://github.com/valhalla/valhalla/pull/6471)
    * CHANGED: `/tile` verbose output is now gated by its own `service_limits.tile.allow_verbose` instead of `service_limits.status.allow_verbose` [#6510](https://github.com/valhalla/valhalla/pull/6510)
+   * ADDED: `ENABLE_OS_TZDB` CMake option to use the OS time zone database at runtime instead of the vendored tzdata [#6499](https://github.com/valhalla/valhalla/pull/6499)
 
 ## Release Date: 2026-10-01 Valhalla 3.9.1
 * **Removed**

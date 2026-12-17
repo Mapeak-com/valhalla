@@ -169,6 +169,7 @@ config = {
         "reclassify_links": True,
         "pedestrian_areas": False,
         "default_speeds_config": Optional(str),
+        "tracks_keep_lua_speed": False,
         "dataset_id": Optional(int),
         "data_processing": {
             "infer_internal_intersections": True,
@@ -515,6 +516,7 @@ help_text = {
         "reclassify_links": "bool indicating whether or not to reclassify links - reclassifies ramps based on the lowest class connecting road",
         "pedestrian_areas": "bool indicating whether or not to generate traversal edges for pedestrian areas - default to False",
         "default_speeds_config": "a path indicating the json config file which graph enhancer will use to set the speeds of edges in the graph based on their geographic location (state/country), density (urban/rural), road class, road use (form of way)",
+        "tracks_keep_lua_speed": "bool indicating whether highway=track edges keep the speed lua assigned (e.g. by tracktype) instead of having it overwritten by default_speeds_config, the urban/rural density override or the unpaved-surface halving - default to False",
         "dataset_id": "Optional integer id to identify the tile dataset. By default we try to set the maximum OSM changeset ID.",
         "data_processing": {
             "infer_internal_intersections": "bool indicating whether or not to infer internal intersections during the graph enhancer phase or use the internal_intersection key from the pbf",
