@@ -23,6 +23,13 @@ public:
    */
   static void Build(const boost::property_tree::ptree& config,
                     std::deque<baldr::GraphId> tile_ids = {});
+
+  /**
+   * @brief Sort the tiles of all levels by location, so that the tiles sampling the same 1 degree
+   * elevation file are processed together, while it is still in memory.
+   * param[in,out] tile_ids Sequence of valhalla tile ids to sort.
+   */
+  static void SortTiles(std::deque<baldr::GraphId>& tile_ids);
 };
 
 } // namespace mjolnir

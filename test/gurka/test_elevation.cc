@@ -2,9 +2,11 @@
 #include "baldr/graphreader.h"
 #include "baldr/json.h"
 #include "baldr/rapidjson_utils.h"
+#include "baldr/tilehierarchy.h"
 #include "gurka.h"
 #include "midgard/aabb2.h"
 #include "midgard/pointll.h"
+#include "mjolnir/elevationbuilder.h"
 #include "mjolnir/util.h"
 #include "skadi/sample.h"
 #include "test.h"
@@ -16,6 +18,8 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <random>
+#include <set>
 
 using namespace valhalla;
 using namespace valhalla::gurka;
@@ -572,5 +576,38 @@ TEST(Standalone, OsloTunnelJunctions) {
       EXPECT_GE(height, low - 1.f);
       EXPECT_LE(height, high + 1.f);
     }
+  }
+}
+
+// tiles of any level sampling the same elevation file have to be processed together, as have those
+// within the 4 degrees of a highway tile, which samples 16 files
+TEST(Standalone, TilesSortedByElevationFile) {
+  const midgard::AABB2<midgard::PointLL> bbox{{8.1, -1.9}, {15.9, 5.9}};
+  std::deque<baldr::GraphId> tile_ids;
+  for (uint8_t level = 0; level <= baldr::TileHierarchy::GetTransitLevel().level; ++level) {
+    for (const auto tile : baldr::TileHierarchy::get_tiling(level).TileList(bbox))
+      tile_ids.emplace_back(tile, level, 0);
+  }
+  std::shuffle(tile_ids.begin(), tile_ids.end(), std::mt19937(3));
+  const std::set<baldr::GraphId> expected(tile_ids.begin(), tile_ids.end());
+
+  mjolnir::ElevationBuilder::SortTiles(tile_ids);
+  EXPECT_EQ(std::set<baldr::GraphId>(tile_ids.begin(), tile_ids.end()), expected);
+
+  for (const auto& [size, count] : {std::pair{1., 64}, std::pair{4., 4}}) {
+    std::set<std::pair<int, int>> seen;
+    std::pair<int, int> last;
+    for (const auto& id : tile_ids) {
+      const auto& tiling = baldr::TileHierarchy::get_tiling(id.level());
+      if (tiling.TileSize() > size)
+        continue;
+      const auto base = tiling.Base(id.tileid());
+      const std::pair<int, int> cell((base.lng() + 180) / size, (base.lat() + 90) / size);
+      if (seen.empty() || cell != last) {
+        EXPECT_TRUE(seen.insert(cell).second) << "came back to " << size << " degree cell of " << id;
+        last = cell;
+      }
+    }
+    EXPECT_EQ(seen.size(), count);
   }
 }
