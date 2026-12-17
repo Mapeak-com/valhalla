@@ -2,6 +2,7 @@
 #include "baldr/graphconstants.h"
 #include "baldr/graphid.h"
 #include "baldr/graphreader.h"
+#include "baldr/tilehierarchy.h"
 #include "midgard/elevation_encoding.h"
 #include "midgard/logging.h"
 #include "midgard/pointll.h"
@@ -20,8 +21,8 @@
 #include <limits>
 #include <optional>
 #include <queue>
-#include <random>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 using namespace valhalla::midgard;
@@ -487,13 +488,10 @@ void add_elevations_to_multiple_tiles(const boost::property_tree::ptree& pt,
 std::deque<GraphId> get_tile_ids(const boost::property_tree::ptree& pt) {
   std::deque<GraphId> tilequeue;
   GraphReader reader(pt.get_child("mjolnir"));
-  // Create a randomized queue of tiles (at all levels) to work from
+  // Create a queue of tiles (at all levels) to work from
   auto tileset = reader.GetTileSet();
   for (const auto& id : tileset)
     tilequeue.emplace_back(id);
-
-  std::random_device rd;
-  std::shuffle(tilequeue.begin(), tilequeue.end(), std::mt19937(rd()));
 
   return tilequeue;
 }
@@ -502,6 +500,16 @@ std::deque<GraphId> get_tile_ids(const boost::property_tree::ptree& pt) {
 
 namespace valhalla {
 namespace mjolnir {
+
+void ElevationBuilder::SortTiles(std::deque<GraphId>& tile_ids) {
+  auto location = [](const GraphId& id) {
+    const auto corner = TileHierarchy::get_tiling(id.level()).Base(id.tileid());
+    return std::make_tuple(TileHierarchy::GetGraphId(corner, 0), TileHierarchy::GetGraphId(corner, 1),
+                           id);
+  };
+  std::sort(tile_ids.begin(), tile_ids.end(),
+            [&](const GraphId& a, const GraphId& b) { return location(a) < location(b); });
+}
 
 void ElevationBuilder::Build(const boost::property_tree::ptree& pt,
                              std::deque<baldr::GraphId> tile_ids) {
@@ -520,6 +528,7 @@ void ElevationBuilder::Build(const boost::property_tree::ptree& pt,
 
   if (tile_ids.empty())
     tile_ids = get_tile_ids(pt);
+  SortTiles(tile_ids);
 
   std::vector<std::shared_ptr<std::thread>> threads(nthreads);
 
