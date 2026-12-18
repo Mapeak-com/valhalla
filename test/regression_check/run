@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Usage: test/regression_check/run <part> [jobs]
+# Breaks one function of a part of Valhalla at a time and finds which existing test notices it.
+# The results are in build_regression_check/<part>.txt. See README.md.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+part=${1:?Usage: test/regression_check/run <part> [jobs]}
+jobs=${2:-16}
+work=$PWD/build_regression_check
+test -f "test/regression_check/$part.patch" || { echo "Unknown part: $part"; exit 1; }
+test -f third_party/googletest/CMakeLists.txt || git submodule update --init --recursive
+docker build -t valhalla-regression-check -f test/regression_check/Dockerfile scripts
+mkdir -p "$work"
+docker run --rm --cpu-shares 128 --user "$(id -u):$(id -g)" \
+  --env TESTS="${TESTS:-}" --env COMMIT="$(git rev-parse HEAD)" \
+  --volume "$PWD:/source:ro" --volume "$work:/work" \
+  valhalla-regression-check /source/test/regression_check/run_in_container "$part" "$jobs"
+cp "$work/$part/report.txt" "$work/$part.txt"
+echo "Done. Please upload $work/$part.txt"

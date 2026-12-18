@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Builds the tests with the fault switches of a part, and runs them. Called by the run script.
+set -euo pipefail
+part=$1
+jobs=$2
+check=/source/test/regression_check
+out=/work/$part
+export HOME=/work CCACHE_DIR=/work/ccache
+
+rm -rf /work/source "$out"
+mkdir -p /work/source "$out"
+tar -C /source --exclude=.git --exclude='./build*' -c . | tar -C /work/source -x
+patch -d /work/source -p1 < "$check/$part.patch"
+
+tests=${TESTS:-gurka astar complexrestriction graphbuilder graphtile graphtilebuilder node_search util_mjolnir}
+cmake -S /work/source -B /work/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_SERVICES=OFF \
+  -DENABLE_HTTP=OFF -DENABLE_PYTHON_BINDINGS=OFF -DENABLE_NODE_BINDINGS=OFF \
+  -DENABLE_SINGLE_FILES_WERROR=OFF
+cmake --build /work/build -j "$jobs" --target $tests
+
+cd /work/build/test
+for test in $tests; do
+  if [ "$test" = gurka ]; then
+    find gurka -maxdepth 1 -type f -executable -name 'gurka_*' | sort
+  else
+    find . -maxdepth 2 -type f -executable -name "$test" | sed 's#^\./##'
+  fi
+done > "$out/tests.txt"
+
+options="--locales=/work/source/locales"
+start=$SECONDS
+"$check/check_tests" baseline . "$out" $options | tee "$out/baseline.log"
+"$check/check_tests" faults . "$out" "$check/$part.faults" --jobs="$jobs" $options
+
+{
+  echo "Part: $part"
+  echo "Commit: $COMMIT"
+  echo "Jobs: $jobs of $(nproc) CPUs"
+  echo "Duration of the tests: $((SECONDS - start)) s"
+  cat "$out/baseline.log"
+  echo
+  echo "== Faults: name, number of tests that reach it, first test that noticed it"
+  sort "$out/results.tsv"
+  echo
+  echo "== Tests: name, exit code, seconds"
+  cat "$out/baseline.tsv"
+} > "$out/report.txt"

@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Find which tests protect which functions, by switching on one fault at a time.
+
+Usage:
+  check_tests baseline <build_dir> <work_dir> [--locales=<dir>] [--exclude=<filter>]
+  check_tests faults <build_dir> <work_dir> <faults_file> [--variable=<name>] [--jobs=<n>]
+              [--all-tests] [--locales=<dir>] [--exclude=<filter>]
+  check_tests -h | --help
+
+Commands:
+  baseline  Run every test of <work_dir>/tests.txt without a fault. Writes baseline.tsv (test,
+            exit code, seconds) and trace/<test>, the names that the test used.
+  faults    Switch on each fault of <faults_file> (one per line, * at the end for a prefix) and
+            run the tests that use it, fastest first, until one fails twice. Writes results.tsv
+            (fault, number of tests using it, first test that noticed it, empty if none).
+            Faults that are already in results.tsv are skipped.
+
+Options:
+  --all-tests        Run all tests for each fault, when the faults are not names that tests record
+  --variable=<name>  Environment variable that switches on a fault [default: LOST]
+  --jobs=<n>         Tests to run at the same time [default: 2]
+  --locales=<dir>    Value of LOCPATH, needed by tests of directions
+  --exclude=<filter>  Googletest filter of tests to leave out, such as the ones under development
+"""
+import importlib
+import os
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from queue import Queue
+
+def ensure_package(name):
+  """Import a package, installing it first if it is missing."""
+  try:
+    return importlib.import_module(name)
+  except ImportError:
+    subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-q', '--break-system-packages', name])
+    return importlib.import_module(name)
+
+def run_test(args, test, folder, variables):
+  """Run one test program in its own folder and return its exit code and duration."""
+  environment = dict(os.environ, **variables)
+  if args['--locales']:
+    environment['LOCPATH'] = str(Path(args['--locales']).resolve())
+  command = [str(Path(args['<build_dir>']).resolve() / test)]
+  if args['--exclude']:
+    command.append('--gtest_filter=-' + args['--exclude'])
+  folder.mkdir(parents=True, exist_ok=True)
+  start = time.time()
+  try:
+    code = subprocess.run(command, cwd=folder, env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600).returncode
+  except subprocess.TimeoutExpired:
+    code = 99
+  return code, time.time() - start
+
+def baseline(args, work):
+  """Record the duration of each test and the names that it uses."""
+  (work / 'trace').mkdir(exist_ok=True)
+  failed = []
+  with open(work / 'baseline.tsv', 'w') as output:
+    for test in (work / 'tests.txt').read_text().split():
+      trace = work / 'trace' / Path(test).name
+      trace.unlink(missing_ok=True)
+      code, seconds = run_test(args, test, work / 'run0', {'TRACE': str(trace.resolve())})
+      output.write(f'{test}\t{code}\t{seconds:.1f}\n')
+      if code:
+        failed.append(test)
+  print('Tests that fail without any fault:', failed or 'none')
+
+def users_of(fault, used, seconds, all_tests):
+  """Return the tests that use a name, or all tests, fastest first."""
+  if all_tests:
+    tests = list(seconds)
+  elif fault.endswith('*'):
+    tests = [test for test in seconds if any(name.startswith(fault[:-1]) for name in used[test])]
+  else:
+    tests = [test for test in seconds if fault in used[test]]
+  return sorted(tests, key=seconds.get)
+
+def faults(args, work):
+  """Switch on each fault and find the first test that notices it."""
+  seconds = {}
+  used = {}
+  for line in (work / 'baseline.tsv').read_text().splitlines():
+    test, code, duration = line.split('\t')
+    if code == '0':
+      trace = work / 'trace' / Path(test).name
+      seconds[test] = float(duration)
+      used[test] = set(trace.read_text().splitlines()) if trace.exists() else set()
+  results = work / 'results.tsv'
+  done = {line.split('\t')[0] for line in results.read_text().splitlines()} if results.exists() else set()
+  wanted = [line.strip() for line in open(args['<faults_file>']) if line.strip()]
+  jobs = int(args['--jobs'])
+  folders = Queue()
+  lock = threading.Lock()
+  for i in range(jobs):
+    folders.put(work / f'run{i + 1}')
+  def check(fault):
+    """Find the first test that fails twice with this fault."""
+    folder = folders.get()
+    tests = users_of(fault, used, seconds, args['--all-tests'])
+    variables = {args['--variable']: fault}
+    noticed = next((test for test in tests if all(run_test(args, test, folder, variables)[0] for _ in range(2))), '')
+    folders.put(folder)
+    with lock, open(results, 'a') as output:
+      output.write(f'{fault}\t{len(tests)}\t{noticed}\n')
+  with ThreadPoolExecutor(jobs) as pool:
+    list(pool.map(check, [fault for fault in wanted if fault not in done]))
+  rows = [line.split('\t') for line in results.read_text().splitlines()]
+  print('Faults:', len(rows), 'noticed:', sum(bool(row[2]) for row in rows))
+  print('Not noticed:', *[row[0] for row in rows if not row[2]], sep='\n  ')
+
+def main():
+  """Run the command given on the command line."""
+  args = ensure_package('docopt').docopt(__doc__)
+  work = Path(args['<work_dir>'])
+  if args['baseline']:
+    baseline(args, work)
+  else:
+    faults(args, work)
+
+if __name__ == '__main__':
+  main()

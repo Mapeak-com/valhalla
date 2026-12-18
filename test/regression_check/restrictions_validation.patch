@@ -1,0 +1,724 @@
+diff --git a/src/mjolnir/graphtilebuilder.cc b/src/mjolnir/graphtilebuilder.cc
+index 949c03a2..76e19d0b 100644
+--- a/src/mjolnir/graphtilebuilder.cc
++++ b/src/mjolnir/graphtilebuilder.cc
+@@ -1,4 +1,5 @@
+ #include "mjolnir/graphtilebuilder.h"
++#include "mjolnir/fault.h"
+ #include "baldr/directededge.h"
+ #include "baldr/edgeinfo.h"
+ #include "baldr/graphconstants.h"
+@@ -559,10 +560,11 @@ void GraphTileBuilder::Update(const std::vector<NodeInfo>& nodes,
+   // Threads may read the tile while it's rewritten, so it's replaced atomically like in StoreTileData
+   const std::filesystem::path tmp_filename = tmp_tile_path(filename);
+   tile_ostream in_mem(tmp_filename, header_builder_);
+-  in_mem.write(reinterpret_cast<const char*>(nodes.data()), nodes.size() * sizeof(NodeInfo));
++  in_mem.write(reinterpret_cast<const char*>(fault("update.nodes") ? nodes_ : nodes.data()),
++               nodes.size() * sizeof(NodeInfo));
+   in_mem.write(reinterpret_cast<const char*>(transitions_),
+                header_->transitioncount() * sizeof(NodeTransition));
+-  in_mem.write(reinterpret_cast<const char*>(directededges.data()),
++  in_mem.write(reinterpret_cast<const char*>(fault("update.edges") ? directededges_ : directededges.data()),
+                directededges.size() * sizeof(DirectedEdge));
+   auto begin = reinterpret_cast<const char*>(&access_restrictions_[0]);
+   auto end = reinterpret_cast<const char*>(header()) + header()->end_offset();
+@@ -1236,7 +1238,8 @@ bins_t GraphTileBuilder::BinEdges(const graph_tile_ptr& tile,
+     auto intermediate = start_id < end_id;
+ 
+     // if this starts and ends in the same tile and we've seen it already we can skip it
+-    if (start_id == end_id && !ids.insert(edge->edgeinfo_offset()).second) {
++    if (start_id == end_id && !ids.insert(edge->edgeinfo_offset()).second &&
++        !fault("bins.duplicates")) {
+       continue;
+     }
+ 
+@@ -1252,9 +1255,11 @@ bins_t GraphTileBuilder::BinEdges(const graph_tile_ptr& tile,
+       auto originating = i.first == start_id;
+       auto terminating = i.first == end_id;
+       auto loop_back = i.first != start_id && i.first != end_id && start_id == end_id;
+-      if (originating || (intermediate && !terminating) || loop_back) {
++      if ((originating && !fault("bins.start_tile")) ||
++          (intermediate && !terminating && !fault("bins.middle_tile")) ||
++          (loop_back && !fault("bins.loop"))) {
+         // which set of bins, either this local set or tweeners to be added later
+-        auto& out_bins = originating && max
++        auto& out_bins = originating && (max || fault("bins.upper_level"))
+                              ? bins
+                              : tweeners.insert({GraphId(i.first, max_level, 0), {}}).first->second;
+         // keep the edge id and optionally compute the bounding circle
+@@ -1271,7 +1276,8 @@ bins_t GraphTileBuilder::BinEdges(const graph_tile_ptr& tile,
+             DistanceApproximator<PointLL> approx(center);
+ 
+             if (bounding_circle) {
+-              circle = baldr::DiscretizedBoundingCircle(approx, center, bounding_circle->first,
++              if (!fault("bins.circle"))
++                circle = baldr::DiscretizedBoundingCircle(approx, center, bounding_circle->first,
+                                                         bounding_circle->second);
+             }
+           }
+@@ -1299,10 +1305,12 @@ void GraphTileBuilder::AddBins(const std::string& tile_dir,
+     auto bin = tile->GetBin(i % kBinsDim, i / kBinsDim);
+     auto circle_bin = tile->GetBoundingCircles(i % kBinsDim, i / kBinsDim);
+     // append existing ones
+-    bins[i].assign(bin.begin(), bin.end());
++    if (!fault("bins.keep_existing"))
++      bins[i].assign(bin.begin(), bin.end());
+ 
+     if (build_bounding_circles) {
+-      circles[i].assign(circle_bin.begin(), circle_bin.end());
++      if (!fault("bins.keep_existing_circles"))
++        circles[i].assign(circle_bin.begin(), circle_bin.end());
+     }
+ 
+     // append new ones
+@@ -1324,12 +1332,18 @@ void GraphTileBuilder::AddBins(const std::string& tile_dir,
+   // update header offsets
+   // NOTE: if format changes to add more things here we need to make a change here as well
+   GraphTileHeader header = *tile->header();
+-  header.set_edge_bin_offsets(offsets);
+-  header.set_complex_restriction_forward_offset(header.complex_restriction_forward_offset() + shift);
+-  header.set_complex_restriction_reverse_offset(header.complex_restriction_reverse_offset() + shift);
+-  header.set_edgeinfo_offset(header.edgeinfo_offset() + shift);
+-  header.set_textlist_offset(header.textlist_offset() + shift);
+-  header.set_lane_connectivity_offset(header.lane_connectivity_offset() + shift);
++  if (!fault("bins.offsets"))
++    header.set_edge_bin_offsets(offsets);
++  if (!fault("bins.complex_restriction_forward_offset"))
++    header.set_complex_restriction_forward_offset(header.complex_restriction_forward_offset() + shift);
++  if (!fault("bins.complex_restriction_reverse_offset"))
++    header.set_complex_restriction_reverse_offset(header.complex_restriction_reverse_offset() + shift);
++  if (!fault("bins.edgeinfo_offset"))
++    header.set_edgeinfo_offset(header.edgeinfo_offset() + shift);
++  if (!fault("bins.textlist_offset"))
++    header.set_textlist_offset(header.textlist_offset() + shift);
++  if (!fault("bins.lane_connectivity_offset"))
++    header.set_lane_connectivity_offset(header.lane_connectivity_offset() + shift);
+   header.set_end_offset(header.end_offset() + shift);
+   // rewrite the tile
+   std::filesystem::path filename{tile_dir};
+diff --git a/src/mjolnir/graphvalidator.cc b/src/mjolnir/graphvalidator.cc
+index dc588e96..ef8589ef 100644
+--- a/src/mjolnir/graphvalidator.cc
++++ b/src/mjolnir/graphvalidator.cc
+@@ -7,6 +7,7 @@
+ #include "midgard/distanceapproximator.h"
+ #include "midgard/logging.h"
+ #include "midgard/pointll.h"
++#include "mjolnir/fault.h"
+ #include "mjolnir/graphtilebuilder.h"
+ #include "mjolnir/util.h"
+ #include "scoped_timer.h"
+@@ -77,11 +78,13 @@ uint32_t GetOpposingEdgeIndex(const GraphId& startnode,
+   }
+ 
+   // Set the end node iso.  Used for country crossings.
+-  endnodeiso = end_tile->admin(nodeinfo->admin_index())->country_iso();
++  if (!fault("validate.end_country"))
++    endnodeiso = end_tile->admin(nodeinfo->admin_index())->country_iso();
+ 
+   // Set the deadend flag on the edge.
+   bool deadend = nodeinfo->intersection() == IntersectionType::kDeadEnd;
+-  edge.set_deadend(deadend);
++  if (!fault("validate.deadend"))
++    edge.set_deadend(deadend);
+ 
+   // Get the directed edges and return when the end node matches
+   // the specified node and length / wayId, shape, use, and/or transit
+@@ -94,14 +97,16 @@ uint32_t GetOpposingEdgeIndex(const GraphId& startnode,
+     // Reject edge if access does not match or the edge does not point
+     // back to the startnode
+     if (directededge->endnode() != startnode ||
+-        edge.forwardaccess() != directededge->reverseaccess() ||
+-        edge.reverseaccess() != directededge->forwardaccess()) {
++        ((edge.forwardaccess() != directededge->reverseaccess() ||
++          edge.reverseaccess() != directededge->forwardaccess()) &&
++         !fault("validate.opposing.access"))) {
+       continue;
+     }
+ 
+     // Transit connections. Match opposing edge if same way Id
+     if (edge.use() == Use::kTransitConnection && directededge->use() == Use::kTransitConnection &&
+-        wayid == end_tile->edgeinfo(directededge).wayid()) {
++        wayid == end_tile->edgeinfo(directededge).wayid() &&
++        !fault("validate.opposing.transit_connection")) {
+       opp_index = i;
+       continue;
+     }
+@@ -123,7 +128,7 @@ uint32_t GetOpposingEdgeIndex(const GraphId& startnode,
+       // Transit level - handle transit lines
+       if (edge.IsTransitLine() && directededge->IsTransitLine()) {
+         // For a transit edge the line Id must match
+-        if (edge.lineid() == directededge->lineid()) {
++        if (edge.lineid() == directededge->lineid() && !fault("validate.opposing.transit_line")) {
+           if (opp_index != absurd_index) {
+             LOG_ERROR("Multiple transit edges have the same line Id = " +
+                       std::to_string(edge.lineid()));
+@@ -135,8 +140,8 @@ uint32_t GetOpposingEdgeIndex(const GraphId& startnode,
+     } else {
+       // Regular edges and shortcut edges remain. Lengths and shortcut
+       // flag must match
+-      if (edge.length() != directededge->length() ||
+-          edge.is_shortcut() != directededge->is_shortcut()) {
++      if ((edge.length() != directededge->length() && !fault("validate.opposing.length")) ||
++          (edge.is_shortcut() != directededge->is_shortcut() && !fault("validate.opposing.shortcut"))) {
+         continue;
+       }
+ 
+@@ -147,7 +152,7 @@ uint32_t GetOpposingEdgeIndex(const GraphId& startnode,
+         if ((directededge->link() && edge.link()) || (directededge->use() == edge.use())) {
+           auto shape1 = tile->edgeinfo(&edge).shape();
+           auto shape2 = end_tile->edgeinfo(directededge).shape();
+-          if (shapes_match(shape1, shape2)) {
++          if (shapes_match(shape1, shape2) && !fault("validate.opposing.shortcut_shape")) {
+             match = true;
+           }
+         }
+@@ -155,13 +160,13 @@ uint32_t GetOpposingEdgeIndex(const GraphId& startnode,
+         // Regular edges - match wayids and edge info offset (if in same tile)
+         // or shape (if not in same tile)
+         wayid2 = end_tile->edgeinfo(directededge).wayid();
+-        if (wayid == wayid2) {
++        if (wayid == wayid2 || fault("validate.opposing.way")) {
+           if (sametile && edge.edgeinfo_offset() == directededge->edgeinfo_offset()) {
+             match = true;
+           } else {
+             auto shape1 = tile->edgeinfo(&edge).shape();
+             auto shape2 = end_tile->edgeinfo(directededge).shape();
+-            if (shapes_match(shape1, shape2)) {
++            if (shapes_match(shape1, shape2) && !fault("validate.opposing.other_tile")) {
+               match = true;
+             }
+           }
+@@ -191,9 +196,11 @@ uint32_t GetOpposingEdgeIndex(const GraphId& startnode,
+         // Set the internal intersection flag if matching opposing edge is
+         // marked as an internal intersection edge
+         if (directededge->internal()) {
+-          edge.set_internal(true);
++          if (!fault("validate.internal"))
++            edge.set_internal(true);
+         }
+-        opp_index = i;
++        if (!fault("validate.opposing"))
++          opp_index = i;
+       }
+     }
+   }
+@@ -379,13 +386,15 @@ void validate(
+         // Check if end node is in a different tile
+         graph_tile_ptr endnode_tile = tile;
+         if (tile_id != directededge.endnode().tile_base()) {
+-          directededge.set_leaves_tile(true);
++          if (!fault("validate.leaves_tile"))
++            directededge.set_leaves_tile(true);
+ 
+           // Get the end node tile
+           endnode_tile = graph_reader.GetGraphTile(directededge.endnode());
+           // make sure this is set to false as access tag logic could of set this to true.
+         } else {
+-          directededge.set_leaves_tile(false);
++          if (!fault("validate.stays_in_tile"))
++            directededge.set_leaves_tile(false);
+         }
+ 
+         // Set the opposing edge index and get the country ISO at the end
+@@ -396,16 +405,19 @@ void validate(
+         uint32_t opp_index =
+             GetOpposingEdgeIndex(node, directededge, wayid, tile, endnode_tile, problem_ways,
+                                  dupcount, end_node_iso, transit_level);
+-        directededge.set_opp_index(opp_index);
++        if (!fault("validate.opp_index"))
++          directededge.set_opp_index(opp_index);
+         if (directededge.use() == Use::kTransitConnection ||
+             directededge.use() == Use::kEgressConnection ||
+             directededge.use() == Use::kPlatformConnection || directededge.bss_connection()) {
+-          directededge.set_opp_local_idx(opp_index);
++          if (!fault("validate.opp_local_idx"))
++            directededge.set_opp_local_idx(opp_index);
+         }
+ 
+         // Mark a country crossing if country ISO codes do not match
+         if (!begin_node_iso.empty() && !end_node_iso.empty() && begin_node_iso != end_node_iso) {
+-          directededge.set_ctry_crossing(true);
++          if (!fault("validate.country_crossing"))
++            directededge.set_ctry_crossing(true);
+         }
+ 
+         // Validate the complex restriction settings. If no restrictions
+@@ -419,7 +431,8 @@ void validate(
+               modes |= mode;
+             }
+           }
+-          directededge.set_end_restriction(modes);
++          if (!fault("validate.end_restriction"))
++            directededge.set_end_restriction(modes);
+         }
+         if (de->start_restriction()) {
+           uint32_t modes = 0;
+@@ -429,7 +442,8 @@ void validate(
+               modes |= mode;
+             }
+           }
+-          directededge.set_start_restriction(modes);
++          if (!fault("validate.start_restriction"))
++            directededge.set_start_restriction(modes);
+         }
+ 
+         // Add the directed edge to the local list
+@@ -457,24 +471,31 @@ void validate(
+     } else {
+       relative_density = static_cast<uint32_t>(density * 2.0f);
+     }
+-    tilebuilder.header_builder().set_density(relative_density);
++    if (!fault("validate.density"))
++      tilebuilder.header_builder().set_density(relative_density);
+ 
+     // Bin the edges
+     auto bins = GraphTileBuilder::BinEdges(tile, tweeners, build_bounding_circles);
++    if (fault("validate.write.bins"))
++      bins = {};
+ 
+     // Write the new tile
+-    tilebuilder.Update(nodes, directededges);
++    if (!fault("validate.write.tile") && !(level < 2 && fault("validate.write.tile_of_upper_level")))
++      tilebuilder.Update(nodes, directededges);
+ 
+     // Write the bins to it
+     if (tile->header()->graphid().level() == TileHierarchy::levels().back().level) {
+-      auto reloaded = GraphTile::Create(graph_reader.tile_dir(), tile_id);
++      auto reloaded = fault("validate.write.bins_into_updated_tile")
++                          ? tile
++                          : GraphTile::Create(graph_reader.tile_dir(), tile_id);
+       // Sort bins using a custom comparator in each vector of the array to make tile generation
+       // deterministic
+       for (auto& bin : bins) {
+         std::sort(bin.begin(), bin.end(),
+                   [](std::pair<GraphId, DiscretizedBoundingCircle>& a,
+                      std::pair<GraphId, DiscretizedBoundingCircle>& b) {
+-                    return graphid_less(a.first, b.first);
++                    return fault("validate.bins.order") ? graphid_less(b.first, a.first)
++                                                        : graphid_less(a.first, b.first);
+                   });
+       }
+       GraphTileBuilder::AddBins(graph_reader.tile_dir(), reloaded, bins, build_bounding_circles);
+@@ -485,8 +506,8 @@ void validate(
+       graph_reader.Trim();
+     }
+ 
+-    build_stats::get().increment(build_stats::kCountNodes, nodes.size());
+-    build_stats::get().increment(build_stats::kCountEdges, directededges.size());
++    build_stats::get().increment(build_stats::kCountNodes, fault("validate.count.nodes") ? 0 : nodes.size());
++    build_stats::get().increment(build_stats::kCountEdges, fault("validate.count.edges") ? 0 : directededges.size());
+ 
+     // Add possible duplicates to return class
+     duplicates[level] += dupcount;
+@@ -508,7 +529,7 @@ void merge(const tweeners_t& in, tweeners_t& out) {
+     // shove it in
+     auto inserted = out.insert(t);
+     // had this tile already
+-    if (!inserted.second) {
++    if (!inserted.second && !fault("validate.crossing.merge")) {
+       // so have to merge
+       for (size_t c = 0; c < kBinCount; ++c) {
+         auto& bin = inserted.first->second[c];
+@@ -540,9 +561,12 @@ void bin_tweeners(const std::string& tile_dir,
+     // some tiles are just there because edges' shapes passes through them (no edges/nodes, just bins)
+     // if that's the case we need to make a tile to store the spatial index (binned edges) there
+     auto tile = GraphTile::Create(tile_dir, tile_bin.first);
++    if (!tile && fault("validate.crossing.empty_tile"))
++      continue;
+     if (!tile) {
+       GraphTileBuilder empty(tile_dir, tile_bin.first, false);
+-      empty.header_builder().set_dataset_id(dataset_id);
++      if (!fault("validate.crossing.empty_tile_dataset"))
++        empty.header_builder().set_dataset_id(dataset_id);
+       empty.StoreTileData();
+       tile = GraphTile::Create(tile_dir, tile_bin.first);
+     }
+@@ -553,12 +577,14 @@ void bin_tweeners(const std::string& tile_dir,
+       std::sort(bin.begin(), bin.end(),
+                 [](std::pair<GraphId, DiscretizedBoundingCircle>& a,
+                    std::pair<GraphId, DiscretizedBoundingCircle>& b) {
+-                  return graphid_less(a.first, b.first);
++                  return fault("validate.crossing.order") ? graphid_less(b.first, a.first)
++                                                          : graphid_less(a.first, b.first);
+                 });
+     }
+ 
+     // keep the extra binned edges
+-    GraphTileBuilder::AddBins(tile_dir, tile, tile_bin.second, build_bounding_circles);
++    if (!fault("validate.crossing"))
++      GraphTileBuilder::AddBins(tile_dir, tile, tile_bin.second, build_bounding_circles);
+   }
+ }
+ } // namespace
+@@ -583,7 +609,7 @@ void GraphValidator::Validate(const boost::property_tree::ptree& pt) {
+     tilequeue.emplace_back(id);
+   }
+   // log before creating empty tiles
+-  build_stats::get().increment(build_stats::kCountTiles, tilequeue.size());
++  build_stats::get().increment(build_stats::kCountTiles, fault("validate.count.tiles") ? 0 : tilequeue.size());
+ 
+   // fixed seed for reproducible tile build
+   std::shuffle(tilequeue.begin(), tilequeue.end(), std::mt19937(3));
+diff --git a/src/mjolnir/restrictionbuilder.cc b/src/mjolnir/restrictionbuilder.cc
+index 890f4fc3..e8f83fcb 100644
+--- a/src/mjolnir/restrictionbuilder.cc
++++ b/src/mjolnir/restrictionbuilder.cc
+@@ -8,6 +8,7 @@
+ #include "midgard/logging.h"
+ #include "midgard/sequence.h"
+ #include "mjolnir/complexrestrictionbuilder.h"
++#include "mjolnir/fault.h"
+ #include "mjolnir/graphtilebuilder.h"
+ #include "mjolnir/osmrestriction.h"
+ #include "mjolnir/util.h"
+@@ -81,8 +82,8 @@ bool ExpandFromNode(GraphReader& reader,
+                     GraphId current_node);
+ 
+ bool IsEdgeAllowed(const DirectedEdge* de, uint32_t access, bool forward) {
+-  bool accessible = (forward ? de->forwardaccess() : de->reverseaccess()) & access;
+-  return accessible &&
++  bool accessible = ((forward != fault("restriction.walk.direction")) ? de->forwardaccess() : de->reverseaccess()) & access;
++  return (accessible || fault("restriction.walk.access")) &&
+          !(de->IsTransitLine() || de->is_shortcut() || de->use() == Use::kTransitConnection ||
+            de->use() == Use::kEgressConnection || de->use() == Use::kPlatformConnection);
+ }
+@@ -105,7 +106,7 @@ bool ExpandFromNodeInner(GraphReader& reader,
+     GraphId edge_id(tile->id().tileid(), tile->id().level(), node_info->edge_index() + j);
+     const DirectedEdge* de = tile->directededge(edge_id);
+ 
+-    if (de->endnode() != prev_node && IsEdgeAllowed(de, access, forward)) {
++    if ((de->endnode() != prev_node || fault("restriction.walk.no_return")) && IsEdgeAllowed(de, access, forward)) {
+       auto edge_info = tile->edgeinfo(de);
+       if (edge_info.wayid() == way_id) {
+         edge_ids.push_back({way_id, edge_id});
+@@ -117,7 +118,8 @@ bool ExpandFromNodeInner(GraphReader& reader,
+         if (found)
+           return true;
+ 
+-        if (visited_nodes.find(de->endnode()) == visited_nodes.end()) {
++        if (visited_nodes.find(de->endnode()) == visited_nodes.end() &&
++            !fault("restriction.walk.way_of_several_edges")) {
+           visited_nodes.insert(de->endnode());
+ 
+           // expand with the same way_id
+@@ -183,7 +185,7 @@ bool ExpandFromNode(GraphReader& reader,
+     return true;
+ 
+   // expand from the transition nodes
+-  for (size_t k = 0; k < node_info->transition_count(); ++k) {
++  for (size_t k = 0; k < node_info->transition_count() && !fault("restriction.walk.other_level"); ++k) {
+     const NodeTransition* trans = tile->transition(node_info->transition_index() + k);
+ 
+     graph_tile_ptr trans_tile = tile;
+@@ -218,7 +220,8 @@ std::vector<GraphId> GetGraphIds(GraphId& start_node,
+   // ignore duplicated way_ids in the prefix so [1, 1, 1, 2, 54] => [1, 2, 54]
+   auto it = std::find_if(edge_ids.begin() + 1, edge_ids.end(),
+                          [&](const EdgeId& id) { return id.way_id != edge_ids.front().way_id; });
+-  --it;
++  if (!fault("restriction.walk.first_edge"))
++    --it;
+   std::vector<GraphId> res;
+   res.reserve(edge_ids.end() - it);
+   for (; it != edge_ids.end(); ++it) {
+@@ -233,27 +236,44 @@ ComplexRestrictionBuilder CreateComplexRestriction(const OSMRestriction& restric
+                                                    const std::vector<GraphId>& vias) {
+   ComplexRestrictionBuilder complex_restriction;
+   complex_restriction.set_from_id(from);
+-  complex_restriction.set_via_list(vias);
++  if (!fault("restriction.via"))
++    complex_restriction.set_via_list(vias);
+   complex_restriction.set_to_id(to);
+-  complex_restriction.set_type(restriction.type());
+-  complex_restriction.set_modes(restriction.modes());
+-  complex_restriction.set_probability(restriction.probability());
++  if (!fault("restriction.type"))
++    complex_restriction.set_type(restriction.type());
++  if (!fault("restriction.modes"))
++    complex_restriction.set_modes(restriction.modes());
++  if (!fault("restriction.probability"))
++    complex_restriction.set_probability(restriction.probability());
+ 
+   TimeDomain td = TimeDomain(restriction.time_domain());
+   if (td.td_value()) {
+-    complex_restriction.set_begin_day_dow(td.begin_day_dow());
+-    complex_restriction.set_begin_hrs(td.begin_hrs());
+-    complex_restriction.set_begin_mins(td.begin_mins());
+-    complex_restriction.set_begin_month(td.begin_month());
+-    complex_restriction.set_begin_week(td.begin_week());
+-    complex_restriction.set_dow(td.dow());
+-    complex_restriction.set_dt(true);
+-    complex_restriction.set_dt_type(td.type());
+-    complex_restriction.set_end_day_dow(td.end_day_dow());
+-    complex_restriction.set_end_hrs(td.end_hrs());
+-    complex_restriction.set_end_mins(td.end_mins());
+-    complex_restriction.set_end_month(td.end_month());
+-    complex_restriction.set_end_week(td.end_week());
++    if (!fault("restriction.time.begin_day_dow"))
++      complex_restriction.set_begin_day_dow(td.begin_day_dow());
++    if (!fault("restriction.time.begin_hrs"))
++      complex_restriction.set_begin_hrs(td.begin_hrs());
++    if (!fault("restriction.time.begin_mins"))
++      complex_restriction.set_begin_mins(td.begin_mins());
++    if (!fault("restriction.time.begin_month"))
++      complex_restriction.set_begin_month(td.begin_month());
++    if (!fault("restriction.time.begin_week"))
++      complex_restriction.set_begin_week(td.begin_week());
++    if (!fault("restriction.time.dow"))
++      complex_restriction.set_dow(td.dow());
++    if (!fault("restriction.time"))
++      complex_restriction.set_dt(true);
++    if (!fault("restriction.time.type"))
++      complex_restriction.set_dt_type(td.type());
++    if (!fault("restriction.time.end_day_dow"))
++      complex_restriction.set_end_day_dow(td.end_day_dow());
++    if (!fault("restriction.time.end_hrs"))
++      complex_restriction.set_end_hrs(td.end_hrs());
++    if (!fault("restriction.time.end_mins"))
++      complex_restriction.set_end_mins(td.end_mins());
++    if (!fault("restriction.time.end_month"))
++      complex_restriction.set_end_month(td.end_month());
++    if (!fault("restriction.time.end_week"))
++      complex_restriction.set_end_week(td.end_week());
+   }
+ 
+   return complex_restriction;
+@@ -289,9 +309,11 @@ void HandleOnlyRestrictionProperties(const std::vector<Result>& results,
+ 
+     GraphTileBuilder tile_builder(reader.tile_dir(), tile_id, true);
+     for (auto restriction : i.second) {
+-      tile_builder.AddForwardComplexRestriction(*restriction);
++      if (!fault("restriction.other_tile.forward"))
++        tile_builder.AddForwardComplexRestriction(*restriction);
+       DirectedEdge& edge = tile_builder.directededge_builder(restriction->to_graphid().id());
+-      edge.set_end_restriction(edge.end_restriction() | restriction->modes());
++      if (!fault("restriction.other_tile.end_flag"))
++        edge.set_end_restriction(edge.end_restriction() | restriction->modes());
+     }
+     tile_builder.StoreTileData();
+   }
+@@ -305,7 +327,8 @@ void HandleOnlyRestrictionProperties(const std::vector<Result>& results,
+     GraphTileBuilder tile_builder(reader.tile_dir(), tile_id, true);
+     for (GraphId edge_id : i.second) {
+       DirectedEdge& edge = tile_builder.directededge_builder(edge_id.id());
+-      edge.complex_restriction(true);
++      if (!fault("restriction.other_tile.part_flag"))
++        edge.complex_restriction(true);
+     }
+     tile_builder.StoreTileData();
+   }
+@@ -398,7 +421,8 @@ void build(const std::string& complex_restriction_from_file,
+             res_way_ids.push_back(restriction.from());
+ 
+             for (const auto& v : restriction.vias()) {
+-              res_way_ids.push_back(v);
++              if (!fault("restriction.reverse.via_ways"))
++                res_way_ids.push_back(v);
+             }
+ 
+             // if via = restriction.to then don't add to the res_way_ids vector.  This happens
+@@ -423,7 +447,7 @@ void build(const std::string& complex_restriction_from_file,
+               auto AddReverseRestriction = [&](const std::vector<GraphId>& tmp_ids) {
+                 std::vector<GraphId> vias(tmp_ids.begin() + 1, tmp_ids.end() - 1);
+ 
+-                if (vias.size() > kMaxViasPerRestriction) {
++                if (vias.size() > kMaxViasPerRestriction && !fault("restriction.reverse.max_vias")) {
+                   LOG_DEBUG("Tried to exceed max vias per restriction(forward).  Way: " +
+                             std::to_string(tmp_ids.at(0)));
+                   build_stats::get().increment(build_stats::kExceededMaxVias);
+@@ -432,7 +456,8 @@ void build(const std::string& complex_restriction_from_file,
+ 
+                 // flip the vias because we walk backwards from the search direction
+                 // using the predecessor edges in thor.
+-                std::reverse(vias.begin(), vias.end());
++                if (!fault("restriction.reverse.via_order"))
++                  std::reverse(vias.begin(), vias.end());
+                 GraphId from = tmp_ids.back();
+                 GraphId to = tmp_ids.front();
+ 
+@@ -441,8 +466,9 @@ void build(const std::string& complex_restriction_from_file,
+                     restriction.type() == RestrictionType::kOnlyProbable) {
+                   if (to.tile_base() == tile_id) {
+                     DirectedEdge& edge = tilebuilder.directededge_builder(to.id());
+-                    edge.complex_restriction(true);
+-                  } else {
++                    if (!fault("restriction.only.part_flag"))
++                      edge.complex_restriction(true);
++                  } else if (!fault("restriction.only.part_in_other_tile")) {
+                     stats.part_of_restriction.insert(to);
+                   }
+                 }
+@@ -456,7 +482,7 @@ void build(const std::string& complex_restriction_from_file,
+                 const auto res = reverse_tmp_cr.equal_range(to);
+                 if (res.first != reverse_tmp_cr.end()) {
+                   for (auto r = res.first; r != res.second; ++r) {
+-                    if (complex_restriction == r->second) {
++                    if (complex_restriction == r->second && !fault("restriction.reverse.duplicates")) {
+                       bfound = true;
+                       break;
+                     }
+@@ -464,7 +490,8 @@ void build(const std::string& complex_restriction_from_file,
+                 }
+                 if (!bfound) { // no dups.
+                   reverse_tmp_cr.emplace(to, complex_restriction);
+-                  tilebuilder.AddReverseComplexRestriction(complex_restriction);
++                  if (!fault("restriction.reverse"))
++                    tilebuilder.AddReverseComplexRestriction(complex_restriction);
+                   reverse_count++;
+                 }
+               };
+@@ -491,7 +518,9 @@ void build(const std::string& complex_restriction_from_file,
+                                            end_node_tile->node(end_node)->edge_index() + i);
+                       auto de = end_node_tile->directededge(next_edge_id);
+                       auto opp_id = GetOpposingEdge(reader, end_node_tile, end_node, de);
+-                      if (opp_id != last_edge_id && IsEdgeAllowed(de, restriction.modes(), true)) {
++                      if ((opp_id != last_edge_id || fault("restriction.only.reverse.allowed_turn")) &&
++                          IsEdgeAllowed(de, restriction.modes(), true) &&
++                          !fault("restriction.only.reverse.same_level")) {
+                         tmp_ids.front() = opp_id;
+                         AddReverseRestriction(tmp_ids);
+                       }
+@@ -506,13 +535,13 @@ void build(const std::string& complex_restriction_from_file,
+                       for (size_t i = 0; i < to_node_info->edge_count(); ++i, ++next_edge_id) {
+                         auto de = to_tile->directededge(next_edge_id);
+                         auto opp_id = GetOpposingEdge(reader, to_tile, to_node, de);
+-                        if (opp_id != last_edge_id && IsEdgeAllowed(de, restriction.modes(), true)) {
++                        if (!fault("restriction.only.reverse.other_level") && opp_id != last_edge_id && IsEdgeAllowed(de, restriction.modes(), true)) {
+                           tmp_ids.front() = opp_id;
+                           AddReverseRestriction(tmp_ids);
+                         }
+                       }
+                     }
+-                    tmp_ids.erase(tmp_ids.begin());
++                    tmp_ids.erase(tmp_ids.begin(), fault("restriction.only.reverse.each_via") ? tmp_ids.end() : tmp_ids.begin() + 1);
+                   }
+                 } else {
+                   AddReverseRestriction(tmp_ids);
+@@ -559,7 +588,8 @@ void build(const std::string& complex_restriction_from_file,
+               if (restriction.vias().size() > 1 ||
+                   (restriction.vias().size() == 1 && restriction.vias().at(0) != restriction.to())) {
+                 for (const auto& v : temp_vias) {
+-                  res_way_ids.push_back(v);
++                  if (!fault("restriction.forward.via_ways"))
++                    res_way_ids.push_back(v);
+                 }
+               }
+ 
+@@ -580,14 +610,15 @@ void build(const std::string& complex_restriction_from_file,
+                   auto addForwardRestriction = [&](const std::vector<GraphId>& tmp_ids) {
+                     std::vector<GraphId> vias(tmp_ids.begin() + 1, tmp_ids.end() - 1);
+ 
+-                    if (vias.size() > kMaxViasPerRestriction) {
++                    if (vias.size() > kMaxViasPerRestriction && !fault("restriction.forward.max_vias")) {
+                       LOG_DEBUG("Tried to exceed max vias per restriction(reverse).  Way: " +
+                                 std::to_string(tmp_ids.at(0)));
+                       build_stats::get().increment(build_stats::kExceededMaxVias);
+                       return;
+                     }
+ 
+-                    std::reverse(vias.begin(), vias.end());
++                    if (!fault("restriction.forward.via_order"))
++                      std::reverse(vias.begin(), vias.end());
+                     GraphId from = tmp_ids.front();
+                     GraphId to = tmp_ids.back();
+                     ComplexRestrictionBuilder complex_restriction =
+@@ -599,7 +630,7 @@ void build(const std::string& complex_restriction_from_file,
+                     const auto res = forward_tmp_cr.equal_range(from);
+                     if (res.first != forward_tmp_cr.end()) {
+                       for (auto r = res.first; r != res.second; ++r) {
+-                        if (complex_restriction == r->second) {
++                        if (complex_restriction == r->second && !fault("restriction.forward.duplicates")) {
+                           bfound = true;
+                           break;
+                         }
+@@ -610,12 +641,15 @@ void build(const std::string& complex_restriction_from_file,
+ 
+                       // happens if we got while processing only_* restriction
+                       if (complex_restriction.to_graphid().tile_base() != tile_id) {
+-                        stats.restrictions.push_back(std::move(complex_restriction));
++                        if (!fault("restriction.forward.in_other_tile"))
++                          stats.restrictions.push_back(std::move(complex_restriction));
+                       } else {
+                         DirectedEdge& edge = tilebuilder.directededge_builder(to.id());
+-                        edge.set_end_restriction(edge.end_restriction() | restriction.modes());
++                        if (!fault("restriction.forward.end_flag"))
++                          edge.set_end_restriction(edge.end_restriction() | restriction.modes());
+ 
+-                        tilebuilder.AddForwardComplexRestriction(complex_restriction);
++                        if (!fault("restriction.forward"))
++                          tilebuilder.AddForwardComplexRestriction(complex_restriction);
+                         forward_count++;
+                       }
+                     }
+@@ -646,7 +680,9 @@ void build(const std::string& complex_restriction_from_file,
+                                       node_info->edge_index());
+                       for (size_t i = 0; i < node_info->edge_count(); ++i, ++edge_id) {
+                         auto de = next_tile->directededge(edge_id);
+-                        if (edge_id != last_edge_id && IsEdgeAllowed(de, restriction.modes(), true)) {
++                        if ((edge_id != last_edge_id || fault("restriction.only.forward.allowed_turn")) &&
++                            IsEdgeAllowed(de, restriction.modes(), true) &&
++                            !fault("restriction.only.forward.same_level")) {
+                           tmp_ids.back() = edge_id;
+                           addForwardRestriction(tmp_ids);
+                         }
+@@ -659,14 +695,17 @@ void build(const std::string& complex_restriction_from_file,
+                                         to_node_info->edge_index());
+                         for (size_t i = 0; i < to_node_info->edge_count(); ++i, ++edge_id) {
+                           auto de = to_tile->directededge(edge_id);
+-                          if (edge_id != last_edge_id &&
++                          if (!fault("restriction.only.forward.other_level") && edge_id != last_edge_id &&
+                               IsEdgeAllowed(de, restriction.modes(), true)) {
+                             tmp_ids.back() = edge_id;
+                             addForwardRestriction(tmp_ids);
+                           }
+                         }
+                       }
+-                      tmp_ids.pop_back();
++                      if (fault("restriction.only.forward.each_via"))
++                        tmp_ids.resize(1);
++                      else
++                        tmp_ids.pop_back();
+                     }
+                   }
+                 }
+@@ -682,7 +721,10 @@ void build(const std::string& complex_restriction_from_file,
+     stats.reverse_restrictions_count += reverse_count;
+ 
+     // Write the new file
+-    tilebuilder.StoreTileData();
++    if (!fault("restriction.write.tile") &&
++        !(forward_count && !reverse_count && fault("restriction.write.only_forward")) &&
++        !(reverse_count && !forward_count && fault("restriction.write.only_reverse")))
++      tilebuilder.StoreTileData();
+ 
+     // Check if we need to clear the tile cache
+     if (reader.OverCommitted()) {
+diff --git a/valhalla/mjolnir/fault.h b/valhalla/mjolnir/fault.h
+new file mode 100644
+index 00000000..153a13a4
+--- /dev/null
++++ b/valhalla/mjolnir/fault.h
+@@ -0,0 +1,23 @@
++#pragma once
++
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++#include <mutex>
++#include <set>
++#include <string>
++
++// Test only: whether the fault is the one named by the LOST environment variable. Names that are
++// reached are appended to the file named by the TRACE environment variable.
++inline bool fault(const char* name) {
++  static const char* const lost = std::getenv("LOST");
++  static const char* const trace = std::getenv("TRACE");
++  if (trace) {
++    static std::mutex lock;
++    static std::set<std::string> reached;
++    const std::lock_guard<std::mutex> guard(lock);
++    if (reached.insert(name).second)
++      std::ofstream(trace, std::ios::app) << name << "\n";
++  }
++  return lost && std::strcmp(lost, name) == 0;
++}
