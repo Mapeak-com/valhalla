@@ -2603,7 +2603,10 @@ struct graph_parser {
         int_ref_lang_left_ = int_ref_lang_right_ = int_ref_left_w_lang_ = int_ref_right_w_lang_ = {};
 
     direction_ = int_direction_ = {};
-    direction_pronunciation_ = int_direction_pronunciation_ = {};
+    direction_pronunciation_ = direction_pronunciation_nt_sampa_ = direction_pronunciation_katakana_ =
+        direction_pronunciation_jeita_ = {};
+    int_direction_pronunciation_ = int_direction_pronunciation_nt_sampa_ =
+        int_direction_pronunciation_katakana_ = int_direction_pronunciation_jeita_ = {};
 
     const auto& surface_exists = tags.find("surface");
     has_surface_tag_ = (surface_exists != tags.end());
