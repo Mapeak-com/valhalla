@@ -12,7 +12,7 @@
 #include <osmium/io/pbf_output.hpp>
 
 #include <filesystem>
-#include <tuple>
+#include <string_view>
 
 using namespace valhalla;
 using namespace valhalla::baldr;
@@ -164,7 +164,7 @@ TEST(ParseWays, LaterPartsKeepTheirOwnData) {
 
 TEST(ParseWays, Pronunciations) {
   using Type = OSMLinguistic::Type;
-  const std::vector<std::pair<std::string, Type>> names = {
+  const std::vector<std::pair<const char*, Type>> names = {
       {"name", Type::kName},
       {"name:left", Type::kNameLeft},
       {"name:right", Type::kNameRight},
@@ -193,7 +193,7 @@ TEST(ParseWays, Pronunciations) {
       {"junction:ref", Type::kJunctionRef},
       {"junction:name", Type::kJunctionName},
   };
-  const std::vector<std::pair<std::string, PronunciationAlphabet>> alphabets = {
+  const std::vector<std::pair<const char*, PronunciationAlphabet>> alphabets = {
       {":pronunciation", PronunciationAlphabet::kIpa},
       {":pronunciation:nt-sampa", PronunciationAlphabet::kNtSampa},
       {":pronunciation:katakana", PronunciationAlphabet::kKatakana},
@@ -203,7 +203,7 @@ TEST(ParseWays, Pronunciations) {
   std::vector<tags_t> tags;
   for (const auto& name : names) {
     for (const auto& alphabet : alphabets) {
-      const std::string key = name.first + alphabet.first;
+      const std::string key = std::string(name.first) + alphabet.first;
       tags.push_back({{name.first, "written"}, {key, "spoken " + key}});
       tags.push_back({{name.first, "written"}});
     }
@@ -214,7 +214,7 @@ TEST(ParseWays, Pronunciations) {
   size_t i = 0;
   for (const auto& name : names) {
     for (const auto& alphabet : alphabets) {
-      const std::string key = name.first + alphabet.first;
+      const std::string key = std::string(name.first) + alphabet.first;
       EXPECT_TRUE(parsed.ways[i].has_pronunciation_tags()) << key;
       ASSERT_EQ(parsed.osmdata.pronunciations.count(i + 1), 1) << key;
       const auto& pronunciation = parsed.osmdata.pronunciations.find(i + 1)->second;
@@ -231,7 +231,7 @@ TEST(ParseWays, Pronunciations) {
 }
 
 TEST(ParseWays, Texts) {
-  const std::vector<std::pair<std::string, uint32_t (OSMWay::*)() const>> texts = {
+  const std::vector<std::pair<const char*, uint32_t (OSMWay::*)() const>> texts = {
       {"name", &OSMWay::name_index},
       {"name:left", &OSMWay::name_left_index},
       {"name:right", &OSMWay::name_right_index},
@@ -276,14 +276,14 @@ TEST(ParseWays, Texts) {
   std::vector<tags_t> tags;
   tags.reserve(texts.size());
   for (const auto& text : texts)
-    tags.push_back({{text.first, "text of " + text.first}, {"name", ""}});
+    tags.push_back({{text.first, std::string("text of ") + text.first}, {"name", ""}});
 
   const TaggedWays parsed("texts", tags);
   ASSERT_EQ(parsed.ways.size(), tags.size());
   for (size_t way = 0; way < texts.size(); ++way) {
     for (size_t text = 0; text < texts.size(); ++text) {
       EXPECT_EQ(parsed.osmdata.name_offset_map.name((parsed.ways[way].*texts[text].second)()),
-                way == text ? "text of " + texts[text].first : "")
+                way == text ? std::string("text of ") + texts[text].first : "")
           << texts[text].first << " of the way with " << texts[way].first;
     }
   }
@@ -324,7 +324,7 @@ TEST(ParseWays, Languages) {
 }
 
 TEST(ParseWays, Attributes) {
-  using attributes_t = std::map<std::string, int>;
+  using attributes_t = std::map<std::string_view, int>;
   const auto attributes = [](const OSMWay& way) {
     return attributes_t{
         {"speed", way.speed()},
@@ -365,7 +365,11 @@ TEST(ParseWays, Attributes) {
   const int hiking = static_cast<int>(SacScale::kHiking);
 
   // Each way has one kind of tag, and only the attributes of that tag differ from an untagged way
-  const std::vector<std::pair<tags_t, attributes_t>> cases = {
+  struct Case {
+    std::pair<const char*, const char*> tags[3];
+    std::pair<const char*, int> attributes[3];
+  };
+  const std::vector<Case> cases = {
       {{{"maxspeed:practical", "41"}}, {{"speed", 41}}},
       {{{"maxspeed:advisory", "42"}}, {{"speed", 42}}},
       {{{"maxspeed", "43"}}, {{"speed", 43}, {"speed_limit", 43}}},
@@ -408,7 +412,11 @@ TEST(ParseWays, Attributes) {
   };
   std::vector<tags_t> tags = {{}};
   for (const auto& entry : cases) {
-    tags.push_back(entry.first);
+    tags.push_back({});
+    for (const auto& [key, value] : entry.tags) {
+      if (key)
+        tags.back().emplace(key, value);
+    }
     tags.push_back({});
   }
 
@@ -416,10 +424,13 @@ TEST(ParseWays, Attributes) {
   ASSERT_EQ(parsed.ways.size(), tags.size());
   const auto untagged = attributes(parsed.ways[0]);
   for (size_t i = 0; i < cases.size(); ++i) {
-    const auto& tag = *cases[i].first.rbegin();
+    const auto& tag = *tags[2 * i + 1].rbegin();
     const std::string name = tag.first + "=" + tag.second;
-    auto expected = cases[i].second;
-    expected.insert(untagged.begin(), untagged.end());
+    auto expected = untagged;
+    for (const auto& [attribute, value] : cases[i].attributes) {
+      if (attribute)
+        expected[attribute] = value;
+    }
     for (const auto& attribute : attributes(parsed.ways[2 * i + 1]))
       EXPECT_EQ(attribute.second, expected[attribute.first]) << attribute.first << " of " << name;
     for (const auto& attribute : attributes(parsed.ways[2 * i + 2]))
@@ -429,7 +440,7 @@ TEST(ParseWays, Attributes) {
 }
 
 TEST(ParseWays, AccessTags) {
-  const std::vector<std::pair<std::string, bool (OSMAccess::*)() const>> access_tags = {
+  const std::vector<std::pair<const char*, bool (OSMAccess::*)() const>> access_tags = {
       {"motorcar", &OSMAccess::auto_tag},
       {"hgv", &OSMAccess::truck_tag},
       {"bus", &OSMAccess::bus_tag},
@@ -459,36 +470,45 @@ TEST(ParseWays, AccessTags) {
 }
 
 TEST(ParseWays, AccessRestrictions) {
-  using restriction_t = std::tuple<AccessType, uint16_t, uint64_t>;
-  const std::string hours = " @ (Mo-Fr 07:00-09:00)";
-  const uint64_t time = get_time_range("Mo-Fr 07:00-09:00").at(0);
+  constexpr auto kForward = AccessRestrictionDirection::kForward;
+  constexpr auto kBackward = AccessRestrictionDirection::kBackward;
+  struct Case {
+    const char* tag;
+    const char* value;
+    struct {
+      AccessType type;
+      uint16_t modes;
+      uint64_t value;
+      AccessRestrictionDirection direction = AccessRestrictionDirection::kBoth;
+    } restriction;
+  };
+  const std::string hours = "Mo-Fr 07:00-09:00";
+  const uint64_t time = get_time_range(hours).at(0);
   const uint16_t motor_vehicles = kAutoAccess | kTruckAccess | kEmergencyAccess | kTaxiAccess |
                                   kBusAccess | kHOVAccess | kMopedAccess | kMotorcycleAccess;
   const uint16_t large_vehicles = kAutoAccess | kTruckAccess | kTaxiAccess | kBusAccess | kHOVAccess;
-  const std::vector<std::tuple<std::string, std::string, restriction_t>> cases = {
-      {"access:conditional", "no" + hours, {AccessType::kTimedDenied, kAllAccess, time}},
-      {"motor_vehicle:conditional", "no" + hours, {AccessType::kTimedDenied, motor_vehicles, time}},
+  const std::vector<Case> cases = {
+      {"access:conditional", "no", {AccessType::kTimedDenied, kAllAccess, time}},
+      {"motor_vehicle:conditional", "no", {AccessType::kTimedDenied, motor_vehicles, time}},
       {"motorcar:conditional",
-       "yes" + hours,
+       "yes",
        {AccessType::kTimedAllowed, kAutoAccess | kHOVAccess | kTaxiAccess, time}},
-      {"bicycle:conditional", "no" + hours, {AccessType::kTimedDenied, kBicycleAccess, time}},
+      {"bicycle:conditional", "no", {AccessType::kTimedDenied, kBicycleAccess, time}},
       {"foot:conditional",
-       "no" + hours,
+       "no",
        {AccessType::kTimedDenied, kPedestrianAccess | kWheelchairAccess, time}},
       {"pedestrian:conditional",
-       "no" + hours,
+       "no",
        {AccessType::kTimedDenied, kPedestrianAccess | kWheelchairAccess, time}},
-      {"hgv:conditional",
-       "destination" + hours,
-       {AccessType::kDestinationAllowed, kTruckAccess, time}},
-      {"moped:conditional", "no" + hours, {AccessType::kTimedDenied, kMopedAccess, time}},
-      {"mofa:conditional", "no" + hours, {AccessType::kTimedDenied, kMopedAccess, time}},
-      {"motorcycle:conditional", "no" + hours, {AccessType::kTimedDenied, kMotorcycleAccess, time}},
-      {"psv:conditional", "no" + hours, {AccessType::kTimedDenied, kTaxiAccess | kBusAccess, time}},
-      {"taxi:conditional", "no" + hours, {AccessType::kTimedDenied, kTaxiAccess, time}},
-      {"bus:conditional", "no" + hours, {AccessType::kTimedDenied, kBusAccess, time}},
-      {"hov:conditional", "no" + hours, {AccessType::kTimedDenied, kHOVAccess, time}},
-      {"emergency:conditional", "no" + hours, {AccessType::kTimedDenied, kEmergencyAccess, time}},
+      {"hgv:conditional", "destination", {AccessType::kDestinationAllowed, kTruckAccess, time}},
+      {"moped:conditional", "no", {AccessType::kTimedDenied, kMopedAccess, time}},
+      {"mofa:conditional", "no", {AccessType::kTimedDenied, kMopedAccess, time}},
+      {"motorcycle:conditional", "no", {AccessType::kTimedDenied, kMotorcycleAccess, time}},
+      {"psv:conditional", "no", {AccessType::kTimedDenied, kTaxiAccess | kBusAccess, time}},
+      {"taxi:conditional", "no", {AccessType::kTimedDenied, kTaxiAccess, time}},
+      {"bus:conditional", "no", {AccessType::kTimedDenied, kBusAccess, time}},
+      {"hov:conditional", "no", {AccessType::kTimedDenied, kHOVAccess, time}},
+      {"emergency:conditional", "no", {AccessType::kTimedDenied, kEmergencyAccess, time}},
       {"maxheight", "4.1", {AccessType::kMaxHeight, large_vehicles, 410}},
       {"maxwidth", "2.2", {AccessType::kMaxWidth, large_vehicles, 220}},
       {"maxlength", "12", {AccessType::kMaxLength, large_vehicles, 1200}},
@@ -496,10 +516,21 @@ TEST(ParseWays, AccessRestrictions) {
       {"maxaxleload", "6", {AccessType::kMaxAxleLoad, kTruckAccess, 600}},
       {"maxaxles", "3", {AccessType::kMaxAxles, kTruckAccess, 3}},
       {"hazmat", "no", {AccessType::kHazmat, kTruckAccess, 0}},
+      {"maxheight:forward", "4.25", {AccessType::kMaxHeight, large_vehicles, 425, kForward}},
+      {"maxheight:backward", "4.5", {AccessType::kMaxHeight, large_vehicles, 450, kBackward}},
+      {"maxwidth:forward", "2.25", {AccessType::kMaxWidth, large_vehicles, 225, kForward}},
+      {"maxwidth:backward", "2.5", {AccessType::kMaxWidth, large_vehicles, 250, kBackward}},
+      {"maxlength:forward", "13", {AccessType::kMaxLength, large_vehicles, 1300, kForward}},
+      {"maxlength:backward", "14", {AccessType::kMaxLength, large_vehicles, 1400, kBackward}},
+      {"maxweight:forward", "8.5", {AccessType::kMaxWeight, large_vehicles, 850, kForward}},
+      {"maxweight:backward", "9.5", {AccessType::kMaxWeight, large_vehicles, 950, kBackward}},
+      {"hazmat:forward", "designated", {AccessType::kHazmat, kTruckAccess, 1, kForward}},
+      {"hazmat:backward", "designated", {AccessType::kHazmat, kTruckAccess, 1, kBackward}},
   };
   std::vector<tags_t> tags;
   for (const auto& [tag, value, restriction] : cases) {
-    tags.push_back({{tag, value}});
+    const bool conditional = std::string_view(tag).ends_with(":conditional");
+    tags.push_back({{tag, conditional ? value + (" @ (" + hours + ")") : value}});
     tags.push_back({});
   }
 
@@ -509,9 +540,10 @@ TEST(ParseWays, AccessRestrictions) {
     const auto& [tag, value, expected] = cases[i];
     ASSERT_EQ(parsed.osmdata.access_restrictions.count(2 * i + 1), 1) << tag;
     const auto& restriction = parsed.osmdata.access_restrictions.find(2 * i + 1)->second;
-    EXPECT_EQ(restriction.type(), std::get<0>(expected)) << tag;
-    EXPECT_EQ(restriction.modes(), std::get<1>(expected)) << tag;
-    EXPECT_EQ(restriction.value(), std::get<2>(expected)) << tag;
+    EXPECT_EQ(restriction.type(), expected.type) << tag;
+    EXPECT_EQ(restriction.modes(), expected.modes) << tag;
+    EXPECT_EQ(restriction.value(), expected.value) << tag;
+    EXPECT_EQ(restriction.direction(), expected.direction) << tag;
   }
 }
 
