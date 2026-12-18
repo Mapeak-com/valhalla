@@ -13,7 +13,7 @@
    * FIXED: don't apply destination only penalty on always allowed edges [#6599](https://github.com/valhalla/valhalla/pull/6599)
 * **Enhancement**
    * ADDED: Support more `bridge` tag values [#6544](https://github.com/valhalla/valhalla/pull/6544)
-   * CHANGED: Multithreaded parsing of OSM ways, which also keeps the pronunciation of a direction on its own way [#14](https://github.com/Mapeak-com/valhalla/pull/14)
+   * CHANGED: Multithreaded parsing of OSM ways [#14](https://github.com/Mapeak-com/valhalla/pull/14)
    * ADDED: `turn_restrictions` layer to `/tile` [#6536](https://github.com/valhalla/valhalla/pull/6536)
    * CHANGED: higher max edgeinfo offset [#6552](https://github.com/valhalla/valhalla/pull/6552)
    * CHANGED: Faster `DoubleBucketQueue::clear()` [#6589](https://github.com/valhalla/valhalla/pull/6589)
