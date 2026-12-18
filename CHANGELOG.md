@@ -13,6 +13,7 @@
    * FIXED: don't apply destination only penalty on always allowed edges [#6599](https://github.com/valhalla/valhalla/pull/6599)
 * **Enhancement**
    * ADDED: Support more `bridge` tag values [#6544](https://github.com/valhalla/valhalla/pull/6544)
+   * ADDED: Regression tests for complex restriction building and graph validation [#13](https://github.com/Mapeak-com/valhalla/pull/13)
    * ADDED: `turn_restrictions` layer to `/tile` [#6536](https://github.com/valhalla/valhalla/pull/6536)
    * CHANGED: higher max edgeinfo offset [#6552](https://github.com/valhalla/valhalla/pull/6552)
    * CHANGED: Faster `DoubleBucketQueue::clear()` [#6589](https://github.com/valhalla/valhalla/pull/6589)
