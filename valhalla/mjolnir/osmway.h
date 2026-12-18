@@ -5,6 +5,7 @@
 #include <valhalla/mjolnir/osmlinguistic.h>
 #include <valhalla/mjolnir/uniquenames.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -2557,6 +2558,23 @@ struct OSMWay {
                        std::vector<std::string>& linguistics,
                        OSMLinguistic::DiffType type = OSMLinguistic::DiffType::kRight,
                        bool diff_names = false) const;
+
+  /**
+   * Replaces each name index with the index that a table has for it.
+   * @param  indexes  New name index for each current name index.
+   */
+  void remap_names(const std::vector<uint32_t>& indexes) {
+    // All name indexes are in one block
+    constexpr size_t kBegin = offsetof(OSMWay, ref_index_);
+    constexpr size_t kEnd = offsetof(OSMWay, level_ref_index_) + sizeof(uint32_t);
+    static_assert(kEnd - kBegin == 70 * sizeof(uint32_t) && sizeof(OSMWay) == 320,
+                  "Update remap_names if a name index was added outside of the block");
+    char* bytes = reinterpret_cast<char*>(this);
+    for (size_t offset = kBegin; offset < kEnd; offset += sizeof(uint32_t)) {
+      uint32_t* index = reinterpret_cast<uint32_t*>(bytes + offset);
+      *index = indexes[*index];
+    }
+  }
 
   // OSM way Id
   uint64_t osmwayid_;
