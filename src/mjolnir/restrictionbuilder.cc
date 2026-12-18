@@ -33,16 +33,13 @@ struct EdgeId {
 };
 
 GraphId GetOpposingEdge(GraphReader& reader,
-                        std::mutex& lock,
                         const valhalla::baldr::graph_tile_ptr& tile,
                         GraphId node,
                         const DirectedEdge* edge) {
   GraphId end_node = edge->endnode();
   auto end_node_tile = tile;
   if (end_node_tile->id() != end_node.tile_base()) {
-    lock.lock();
     end_node_tile = reader.GetGraphTile(end_node);
-    lock.unlock();
   }
   const NodeInfo* nodeinfo = end_node_tile->node(end_node);
   auto way_id = tile->edgeinfo(edge).wayid();
@@ -72,7 +69,6 @@ GraphId GetOpposingEdge(GraphReader& reader,
 }
 
 bool ExpandFromNode(GraphReader& reader,
-                    std::mutex& lock,
                     uint32_t access,
                     bool forward,
                     GraphId& last_node,
@@ -92,7 +88,6 @@ bool IsEdgeAllowed(const DirectedEdge* de, uint32_t access, bool forward) {
 }
 
 bool ExpandFromNodeInner(GraphReader& reader,
-                         std::mutex& lock,
                          uint32_t access,
                          bool forward,
                          GraphId& last_node,
@@ -117,8 +112,8 @@ bool ExpandFromNodeInner(GraphReader& reader,
 
         bool found;
         // expand with the next way_id
-        found = ExpandFromNode(reader, lock, access, forward, last_node, visited_nodes, edge_ids,
-                               way_ids, way_id_index + 1, tile, current_node, de->endnode());
+        found = ExpandFromNode(reader, access, forward, last_node, visited_nodes, edge_ids, way_ids,
+                               way_id_index + 1, tile, current_node, de->endnode());
         if (found)
           return true;
 
@@ -126,8 +121,8 @@ bool ExpandFromNodeInner(GraphReader& reader,
           visited_nodes.insert(de->endnode());
 
           // expand with the same way_id
-          found = ExpandFromNode(reader, lock, access, forward, last_node, visited_nodes, edge_ids,
-                                 way_ids, way_id_index, tile, current_node, de->endnode());
+          found = ExpandFromNode(reader, access, forward, last_node, visited_nodes, edge_ids, way_ids,
+                                 way_id_index, tile, current_node, de->endnode());
           if (found)
             return true;
 
@@ -157,7 +152,6 @@ bool ExpandFromNodeInner(GraphReader& reader,
 //         return true
 //    return false
 bool ExpandFromNode(GraphReader& reader,
-                    std::mutex& lock,
                     uint32_t access,
                     bool forward,
                     GraphId& last_node,
@@ -176,17 +170,15 @@ bool ExpandFromNode(GraphReader& reader,
 
   auto tile = prev_tile;
   if (tile->id() != current_node.tile_base()) {
-    lock.lock();
     tile = reader.GetGraphTile(current_node);
-    lock.unlock();
   }
 
   auto node_info = tile->node(current_node);
 
   bool found;
   // expand from the current node
-  found = ExpandFromNodeInner(reader, lock, access, forward, last_node, visited_nodes, edge_ids,
-                              way_ids, way_id_index, tile, prev_node, current_node, node_info);
+  found = ExpandFromNodeInner(reader, access, forward, last_node, visited_nodes, edge_ids, way_ids,
+                              way_id_index, tile, prev_node, current_node, node_info);
   if (found)
     return true;
 
@@ -196,13 +188,11 @@ bool ExpandFromNode(GraphReader& reader,
 
     graph_tile_ptr trans_tile = tile;
     if (trans_tile->id() != trans->endnode().tile_base()) {
-      lock.lock();
       trans_tile = reader.GetGraphTile(trans->endnode());
-      lock.unlock();
     }
 
-    found = ExpandFromNodeInner(reader, lock, access, forward, last_node, visited_nodes, edge_ids,
-                                way_ids, way_id_index, trans_tile, prev_node, trans->endnode(),
+    found = ExpandFromNodeInner(reader, access, forward, last_node, visited_nodes, edge_ids, way_ids,
+                                way_id_index, trans_tile, prev_node, trans->endnode(),
                                 trans_tile->node(trans->endnode()));
     if (found)
       return true;
@@ -213,17 +203,14 @@ bool ExpandFromNode(GraphReader& reader,
 
 std::vector<GraphId> GetGraphIds(GraphId& start_node,
                                  GraphReader& reader,
-                                 std::mutex& lock,
                                  const std::vector<uint64_t>& way_ids,
                                  uint32_t access,
                                  bool forward) {
-  lock.lock();
   graph_tile_ptr tile = reader.GetGraphTile(start_node);
-  lock.unlock();
 
   std::unordered_set<GraphId> visited_nodes{start_node};
   std::vector<EdgeId> edge_ids;
-  ExpandFromNode(reader, lock, access, forward, start_node, visited_nodes, edge_ids, way_ids, 0, tile,
+  ExpandFromNode(reader, access, forward, start_node, visited_nodes, edge_ids, way_ids, 0, tile,
                  GraphId(), start_node);
   if (edge_ids.empty())
     return {};
@@ -338,8 +325,7 @@ void build(const std::string& complex_restriction_from_file,
 
   // Iterate through the tiles in the queue and perform enhancements
   while (true) {
-    // Get the next tile Id from the queue and get writeable and readable
-    // tile. Lock while we access the tile queue and get the tile.
+    // Get the next tile Id from the queue. Lock while we access the tile queue.
     lock.lock();
     if (tilequeue.empty()) {
       lock.unlock();
@@ -347,19 +333,18 @@ void build(const std::string& complex_restriction_from_file,
     }
     GraphId tile_id = tilequeue.front();
     tilequeue.pop();
+    lock.unlock();
 
     // Get a readable tile. If the tile is empty, skip it. Empty tiles are
     // added where ways go through a tile but no end not is within the tile.
     // This allows creation of connectivity maps using the tile set,
     graph_tile_ptr tile = reader.GetGraphTile(tile_id);
     if (!tile) {
-      lock.unlock();
       continue;
     }
 
     // Tile builder - serialize in existing tile
     GraphTileBuilder tilebuilder(reader.tile_dir(), tile_id, true);
-    lock.unlock();
 
     std::unordered_multimap<GraphId, ComplexRestrictionBuilder> forward_tmp_cr;
     std::unordered_multimap<GraphId, ComplexRestrictionBuilder> reverse_tmp_cr;
@@ -426,14 +411,14 @@ void build(const std::string& complex_restriction_from_file,
 
             // walk in the forward direction.
             std::vector<GraphId> tmp_ids =
-                GetGraphIds(currentNode, reader, lock, res_way_ids, restriction.modes(), true);
+                GetGraphIds(currentNode, reader, res_way_ids, restriction.modes(), true);
 
             // now that we have the tile and currentNode walk in the reverse direction as this is
             // really what needs to be stored in this tile.
             if (tmp_ids.size()) {
               std::reverse(res_way_ids.begin(), res_way_ids.end());
               auto tmp_ids =
-                  GetGraphIds(currentNode, reader, lock, res_way_ids, restriction.modes(), false);
+                  GetGraphIds(currentNode, reader, res_way_ids, restriction.modes(), false);
 
               auto AddReverseRestriction = [&](const std::vector<GraphId>& tmp_ids) {
                 std::vector<GraphId> vias(tmp_ids.begin() + 1, tmp_ids.end() - 1);
@@ -492,24 +477,20 @@ void build(const std::string& complex_restriction_from_file,
                     auto last_edge_id = tmp_ids.front();
                     auto last_tile = tile;
                     if (last_tile->id() != last_edge_id.tile_base()) {
-                      lock.lock();
                       last_tile = reader.GetGraphTile(last_edge_id);
-                      lock.unlock();
                     }
                     auto last_de = last_tile->directededge(last_edge_id);
                     auto end_node = last_de->endnode();
                     auto end_node_tile = last_tile;
                     if (end_node_tile->id() != end_node.tile_base()) {
-                      lock.lock();
                       end_node_tile = reader.GetGraphTile(end_node);
-                      lock.unlock();
                     }
 
                     for (size_t i = 0; i < end_node_tile->node(end_node)->edge_count(); ++i) {
                       GraphId next_edge_id(end_node_tile->id().tileid(), end_node_tile->id().level(),
                                            end_node_tile->node(end_node)->edge_index() + i);
                       auto de = end_node_tile->directededge(next_edge_id);
-                      auto opp_id = GetOpposingEdge(reader, lock, end_node_tile, end_node, de);
+                      auto opp_id = GetOpposingEdge(reader, end_node_tile, end_node, de);
                       if (opp_id != last_edge_id && IsEdgeAllowed(de, restriction.modes(), true)) {
                         tmp_ids.front() = opp_id;
                         AddReverseRestriction(tmp_ids);
@@ -518,15 +499,13 @@ void build(const std::string& complex_restriction_from_file,
 
                     for (const auto& trans : end_node_tile->GetNodeTransitions(end_node)) {
                       auto to_node = trans.endnode();
-                      lock.lock();
                       auto to_tile = reader.GetGraphTile(to_node);
-                      lock.unlock();
                       auto to_node_info = to_tile->node(to_node);
                       GraphId next_edge_id(to_tile->id().tileid(), to_tile->id().level(),
                                            to_node_info->edge_index());
                       for (size_t i = 0; i < to_node_info->edge_count(); ++i, ++next_edge_id) {
                         auto de = to_tile->directededge(next_edge_id);
-                        auto opp_id = GetOpposingEdge(reader, lock, to_tile, to_node, de);
+                        auto opp_id = GetOpposingEdge(reader, to_tile, to_node, de);
                         if (opp_id != last_edge_id && IsEdgeAllowed(de, restriction.modes(), true)) {
                           tmp_ids.front() = opp_id;
                           AddReverseRestriction(tmp_ids);
@@ -588,15 +567,14 @@ void build(const std::string& complex_restriction_from_file,
 
               // walk in the forward direction (reverse in relation to the restriction)
               std::vector<GraphId> tmp_ids =
-                  GetGraphIds(currentNode, reader, lock, res_way_ids, restriction.modes(), false);
+                  GetGraphIds(currentNode, reader, res_way_ids, restriction.modes(), false);
 
               // now that we have the tile and currentNode walk in the reverse
               // direction(forward in relation to the restriction) as this is really what
               // needs to be stored in this tile.
               if (tmp_ids.size()) {
                 std::reverse(res_way_ids.begin(), res_way_ids.end());
-                tmp_ids =
-                    GetGraphIds(currentNode, reader, lock, res_way_ids, restriction.modes(), true);
+                tmp_ids = GetGraphIds(currentNode, reader, res_way_ids, restriction.modes(), true);
 
                 if (tmp_ids.size() > 1 && tmp_ids.back().tile_base() == tile_id) {
                   auto addForwardRestriction = [&](const std::vector<GraphId>& tmp_ids) {
@@ -654,18 +632,14 @@ void build(const std::string& complex_restriction_from_file,
 
                       auto pre_last_tile = tile;
                       if (pre_last_edge_id.tile_base() != pre_last_tile->id()) {
-                        lock.lock();
                         pre_last_tile = reader.GetGraphTile(pre_last_edge_id);
-                        lock.unlock();
                       }
                       auto pre_last_edge = pre_last_tile->directededge(pre_last_edge_id);
 
                       auto end_node = pre_last_edge->endnode();
                       auto next_tile = pre_last_tile;
                       if (end_node.tile_base() != next_tile->id()) {
-                        lock.lock();
                         next_tile = reader.GetGraphTile(end_node);
-                        lock.unlock();
                       }
                       auto node_info = next_tile->node(end_node);
                       GraphId edge_id(next_tile->id().tileid(), next_tile->id().level(),
@@ -679,9 +653,7 @@ void build(const std::string& complex_restriction_from_file,
                       }
                       for (const auto& trans : next_tile->GetNodeTransitions(node_info)) {
                         auto to_node = trans.endnode();
-                        lock.lock();
                         auto to_tile = reader.GetGraphTile(to_node);
-                        lock.unlock();
                         auto to_node_info = to_tile->node(to_node);
                         GraphId edge_id(to_tile->id().tileid(), to_tile->id().level(),
                                         to_node_info->edge_index());
@@ -710,14 +682,12 @@ void build(const std::string& complex_restriction_from_file,
     stats.reverse_restrictions_count += reverse_count;
 
     // Write the new file
-    lock.lock();
     tilebuilder.StoreTileData();
 
     // Check if we need to clear the tile cache
     if (reader.OverCommitted()) {
       reader.Trim();
     }
-    lock.unlock();
   }
 
   // Send back the statistics

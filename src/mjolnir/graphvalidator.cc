@@ -307,9 +307,7 @@ void validate(
     std::vector<DirectedEdge> directededges;
 
     // Get this tile
-    lock.lock();
     graph_tile_ptr tile = graph_reader.GetGraphTile(tile_id);
-    lock.unlock();
 
     // Iterate through the nodes and the directed edges
     uint32_t dupcount = 0;
@@ -384,9 +382,7 @@ void validate(
           directededge.set_leaves_tile(true);
 
           // Get the end node tile
-          lock.lock();
           endnode_tile = graph_reader.GetGraphTile(directededge.endnode());
-          lock.unlock();
           // make sure this is set to false as access tag logic could of set this to true.
         } else {
           directededge.set_leaves_tile(false);
@@ -467,7 +463,6 @@ void validate(
     auto bins = GraphTileBuilder::BinEdges(tile, tweeners, build_bounding_circles);
 
     // Write the new tile
-    lock.lock();
     tilebuilder.Update(nodes, directededges);
 
     // Write the bins to it
@@ -489,7 +484,6 @@ void validate(
     if (graph_reader.OverCommitted()) {
       graph_reader.Trim();
     }
-    lock.unlock();
 
     build_stats::get().increment(build_stats::kCountNodes, nodes.size());
     build_stats::get().increment(build_stats::kCountEdges, directededges.size());
