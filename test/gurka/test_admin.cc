@@ -45,6 +45,16 @@ TEST(Standalone, AdminCrossingsCountry) {
   const auto map =
       gurka::buildtiles(layout, ways, {}, {}, "test/data/gurka_admin_country",
                         {{"mjolnir.admin", {VALHALLA_SOURCE_DIR "test/data/language_admin.sqlite"}}});
+
+  baldr::GraphReader reader(map.config.get_child("mjolnir"));
+  for (const auto& way : ways) {
+    for (const auto& name : {way.first, std::string(way.first.rbegin(), way.first.rend())}) {
+      const auto edge =
+          gurka::findEdgeByNodes(reader, map.nodes, name.substr(0, 1), name.substr(1, 1));
+      EXPECT_EQ(std::get<1>(edge)->ctry_crossing(), way.first == "CD") << name;
+    }
+  }
+
   std::string result_json;
   rapidjson::Document result;
   [[maybe_unused]] auto api = gurka::do_action(valhalla::Options::route, map, {"A", "G"}, "auto",
