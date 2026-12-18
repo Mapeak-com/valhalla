@@ -274,6 +274,7 @@ TEST(ParseWays, Texts) {
       {"junction:name", &OSMWay::junction_name_index},
   };
   std::vector<tags_t> tags;
+  tags.reserve(texts.size());
   for (const auto& text : texts)
     tags.push_back({{text.first, "text of " + text.first}, {"name", ""}});
 
