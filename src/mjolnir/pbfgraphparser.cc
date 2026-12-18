@@ -2375,8 +2375,6 @@ struct graph_parser {
     uint64_t changeset_id;
   };
 
-  // The ways of one osmium buffer, ready to append to the output. Way and name indexes are relative
-  // to this part.
   struct ParsedWays {
     struct Loop {
       uint64_t way_id;
@@ -2392,9 +2390,7 @@ struct graph_parser {
     std::vector<ConditionalSpeedLimitsMultiMap::value_type> conditional_speeds;
     std::vector<LinguisticMultiMap::value_type> pronunciations;
     std::vector<LinguisticMultiMap::value_type> langs;
-    // The names, counts and largest changeset id
     OSMData osmdata{};
-    // Of all parsed ways, including those that were not kept
     uint64_t first_way_id = std::numeric_limits<uint64_t>::max();
     uint64_t last_way_id = 0;
   };
@@ -3869,7 +3865,6 @@ struct graph_parser {
     parsed_ways_.ways.push_back(way_);
   }
 
-  // Adds ways that another parser read from the next part of the file
   void append(ParsedWays& parsed) {
     if (parsed.first_way_id < last_way_) {
       throw std::runtime_error("Detected unsorted input data");
@@ -3885,8 +3880,6 @@ struct graph_parser {
     osmdata_.osm_way_count += data.osm_way_count;
     osmdata_.osm_way_node_count += data.osm_way_node_count;
 
-    // Names are added in the order the ways use them, so they get the same indexes for any number of
-    // parsers
     std::vector<uint32_t> name_indexes(data.name_offset_map.Size() + 1);
     for (uint32_t i = 0; i < name_indexes.size(); ++i) {
       name_indexes[i] = osmdata_.name_offset_map.index(data.name_offset_map.name(i));
@@ -5266,7 +5259,7 @@ OSMData PBFGraphParser::ParseWays(const boost::property_tree::ptree& pt,
   // - `lua_concurrency` threads for lua transform and `graph_parser::way()`, no more than
   //   `kMaxLuaConcurrency`
   // - current thread for working with OSMData in `graph_parser::append()`
-  // All but the lua threads will not saturate the full CPU core, so total count can be bigger than
+  // The other threads are not expected to saturate a CPU core, so total count can be bigger than
   // `std::thread::hardware_concurrency()` or "concurrency" parameter.
   const size_t concurrency =
       std::max(static_cast<size_t>(1),
@@ -5309,7 +5302,7 @@ OSMData PBFGraphParser::ParseWays(const boost::property_tree::ptree& pt,
       reader.close(); // Explicit close to get an exception in case of an error.
     });
 
-    // Thread pool for Lua processing.
+    // Thread pool for Lua processing and parsing the ways.
     std::vector<std::thread> lua_pool;
     lua_pool.reserve(lua_concurrency);
     for (size_t i = 0; i < lua_concurrency; ++i) {

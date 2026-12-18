@@ -2564,11 +2564,12 @@ struct OSMWay {
    * @param  indexes  New name index for each current name index.
    */
   void remap_names(const std::vector<uint32_t>& indexes) {
-    // All name indexes are in one block
     constexpr size_t kBegin = offsetof(OSMWay, ref_index_);
     constexpr size_t kEnd = offsetof(OSMWay, level_ref_index_) + sizeof(uint32_t);
-    static_assert(kEnd - kBegin == 70 * sizeof(uint32_t) && sizeof(OSMWay) == 320,
-                  "Update remap_names if a name index was added outside of the block");
+    static_assert(
+        kEnd - kBegin == 70 * sizeof(uint32_t) && kEnd == offsetof(OSMWay, duration_) &&
+            sizeof(OSMWay) == 320,
+        "Keep all name indexes in one block for remap_names, and take new fields from spare5_");
     char* bytes = reinterpret_cast<char*>(this);
     for (size_t offset = kBegin; offset < kEnd; offset += sizeof(uint32_t)) {
       uint32_t* index = reinterpret_cast<uint32_t*>(bytes + offset);
@@ -2782,6 +2783,7 @@ struct OSMWay {
   uint8_t destination_only_hgv_forward_ : 1;
   uint8_t destination_only_hgv_backward_ : 1;
   uint8_t spare3_ : 4;
+  uint8_t spare5_[5];
 };
 
 } // namespace mjolnir

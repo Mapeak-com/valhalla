@@ -84,7 +84,6 @@ TEST_F(UseDirectionOnWays, CheckNamesAndRefs) {
   EXPECT_EQ(result.directions().routes(0).legs(0).maneuver(3).street_name(3).value(), "US XX");
 }
 
-// The pronunciation of a way's direction must not be used for the next ways
 TEST(UseDirectionOnWaysPronunciation, OnlyOnItsOwnWay) {
   const std::string ascii_map = R"(
        A--B--C

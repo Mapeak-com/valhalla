@@ -14,11 +14,14 @@
 #include <boost/property_tree/ptree.hpp>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
+#include <tuple>
 #include <vector>
 
 #if !defined(VALHALLA_SOURCE_DIR)
@@ -625,13 +628,17 @@ TEST(GraphParser, TestBus) {
   Bus(config_file);
 }
 
-// Ways are parsed on several threads: they must come out the same as from one thread
 TEST(GraphParser, TestParseWaysConcurrency) {
   struct Parsed {
     OSMData osmdata;
     std::vector<OSMWay> ways;
     std::vector<OSMWayNode> way_nodes;
     std::vector<OSMAccess> access;
+    std::vector<std::string> sorted_names;
+
+    std::string name(const OSMWay& way) const {
+      return sorted_names.at(way.name_index_);
+    }
   };
   const auto parse = [](uint32_t concurrency) {
     boost::property_tree::ptree conf;
@@ -648,14 +655,15 @@ TEST(GraphParser, TestParseWaysConcurrency) {
     for (const auto& access : sequence<OSMAccess>(access_file, false))
       parsed.access.push_back(access);
 
-    // The order in which lua returns the tags is random, so the indexes follow the sorted names
     const auto& names = parsed.osmdata.name_offset_map;
     std::map<std::string, uint32_t> sorted_names;
     for (uint32_t i = 0; i <= names.Size(); ++i)
       sorted_names[names.name(i)] = 0;
     uint32_t index = 0;
-    for (auto& name : sorted_names)
+    for (auto& name : sorted_names) {
       name.second = index++;
+      parsed.sorted_names.push_back(name.first);
+    }
     std::vector<uint32_t> indexes;
     for (uint32_t i = 0; i <= names.Size(); ++i)
       indexes.push_back(sorted_names[names.name(i)]);
@@ -673,8 +681,14 @@ TEST(GraphParser, TestParseWaysConcurrency) {
   EXPECT_EQ(serial.osmdata.osm_way_node_count, parallel.osmdata.osm_way_node_count);
   EXPECT_EQ(serial.osmdata.max_way_id, parallel.osmdata.max_way_id);
   EXPECT_EQ(serial.osmdata.max_changeset_id_, parallel.osmdata.max_changeset_id_);
-  EXPECT_EQ(serial.osmdata.name_offset_map.Size(), parallel.osmdata.name_offset_map.Size());
-  EXPECT_EQ(serial.osmdata.access_restrictions.size(), parallel.osmdata.access_restrictions.size());
+  EXPECT_EQ(serial.sorted_names, parallel.sorted_names);
+  const auto restrictions = [](const OSMData& osmdata) {
+    std::multiset<std::tuple<uint64_t, uint64_t, uint16_t>> result;
+    for (const auto& [way_id, restriction] : osmdata.access_restrictions)
+      result.emplace(way_id, restriction.value(), restriction.modes());
+    return result;
+  };
+  EXPECT_EQ(restrictions(serial.osmdata), restrictions(parallel.osmdata));
 
   ASSERT_EQ(serial.ways.size(), parallel.ways.size());
   for (size_t i = 0; i < serial.ways.size(); ++i) {
@@ -686,7 +700,11 @@ TEST(GraphParser, TestParseWaysConcurrency) {
                    serial.access.size() * sizeof(OSMAccess)),
             0);
 
-  // Each way node must refer to its own way
+  const auto boshoeve = std::find_if(parallel.ways.begin(), parallel.ways.end(),
+                                     [](const OSMWay& way) { return way.way_id() == 377219285; });
+  ASSERT_NE(boshoeve, parallel.ways.end());
+  EXPECT_EQ(parallel.name(*boshoeve), "Boshoeve");
+
   ASSERT_EQ(serial.way_nodes.size(), parallel.way_nodes.size());
   size_t node_index = 0;
   for (size_t way_index = 0; way_index < serial.ways.size(); ++way_index) {
