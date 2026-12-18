@@ -11,12 +11,16 @@ rm -rf /work/source "$out"
 mkdir -p /work/source "$out"
 tar -C /source --exclude=.git --exclude='./build*' -c . | tar -C /work/source -x
 patch -d /work/source -p1 < "$check/$part.patch"
+# The tests use this folder, so a relative one lets each job have its own
+sed -i 's#VALHALLA_BUILD_DIR="${VALHALLA_BUILD_DIR}/"#VALHALLA_BUILD_DIR="./"#' /work/source/test/CMakeLists.txt
 
 tests=${TESTS:-gurka astar complexrestriction graphbuilder graphtile graphtilebuilder node_search util_mjolnir}
 cmake -S /work/source -B /work/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_SERVICES=OFF \
   -DENABLE_HTTP=OFF -DENABLE_PYTHON_BINDINGS=OFF -DENABLE_NODE_BINDINGS=OFF \
   -DENABLE_SINGLE_FILES_WERROR=OFF
 cmake --build /work/build -j "$jobs" --target $tests
+rm -rf /work/data
+cp -r /work/build/test/data /work/data
 
 cd /work/build/test
 for test in $tests; do
@@ -27,7 +31,7 @@ for test in $tests; do
   fi
 done > "$out/tests.txt"
 
-options="--locales=/work/source/locales"
+options="--data=/work/data --locales=/work/source/locales"
 start=$SECONDS
 "$check/check_tests" baseline . "$out" $options | tee "$out/baseline.log"
 "$check/check_tests" faults . "$out" "$check/$part.faults" --jobs="$jobs" $options

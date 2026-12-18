@@ -2,9 +2,10 @@
 """Find which tests protect which functions, by switching on one fault at a time.
 
 Usage:
-  check_tests baseline <build_dir> <work_dir> [--locales=<dir>] [--exclude=<filter>]
+  check_tests baseline <build_dir> <work_dir> [--data=<dir>] [--locales=<dir>]
+              [--exclude=<filter>]
   check_tests faults <build_dir> <work_dir> <faults_file> [--variable=<name>] [--jobs=<n>]
-              [--all-tests] [--locales=<dir>] [--exclude=<filter>]
+              [--all-tests] [--data=<dir>] [--locales=<dir>] [--exclude=<filter>]
   check_tests -h | --help
 
 Commands:
@@ -19,11 +20,13 @@ Options:
   --all-tests        Run all tests for each fault, when the faults are not names that tests record
   --variable=<name>  Environment variable that switches on a fault [default: LOST]
   --jobs=<n>         Tests to run at the same time [default: 2]
+  --data=<dir>       Test data. Each run gets a fresh copy as test/data in its own folder
   --locales=<dir>    Value of LOCPATH, needed by tests of directions
   --exclude=<filter>  Googletest filter of tests to leave out, such as the ones under development
 """
 import importlib
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -40,6 +43,13 @@ def ensure_package(name):
     subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-q', '--break-system-packages', name])
     return importlib.import_module(name)
 
+def link_database(source, target):
+  """Link to a database, which tests only read, and copy any other file."""
+  if source.endswith('.sqlite'):
+    os.symlink(source, target)
+  else:
+    shutil.copy(source, target)
+
 def run_test(args, test, folder, variables):
   """Run one test program in its own folder and return its exit code and duration."""
   environment = dict(os.environ, **variables)
@@ -48,7 +58,10 @@ def run_test(args, test, folder, variables):
   command = [str(Path(args['<build_dir>']).resolve() / test)]
   if args['--exclude']:
     command.append('--gtest_filter=-' + args['--exclude'])
-  folder.mkdir(parents=True, exist_ok=True)
+  shutil.rmtree(folder, ignore_errors=True)
+  folder.mkdir(parents=True)
+  if args['--data']:
+    shutil.copytree(Path(args['--data']).resolve(), folder / 'test' / 'data', copy_function=link_database)
   start = time.time()
   try:
     code = subprocess.run(command, cwd=folder, env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600).returncode
