@@ -6,8 +6,10 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if !defined(VALHALLA_SOURCE_DIR)
@@ -328,6 +330,41 @@ TEST_P(AddBinTest, TestAddBins) {
     assert_tile_equalish(*t, *GraphTile::Create(bin_dir, id), increase, bins, build_bounding_circles,
                          "New tiles edgeinfo or names arent matching up: 3");
   }
+}
+
+// Other threads may read a tile while its bins are added: they must always get a complete tile
+TEST_P(AddBinTest, ReadWhileAddingBins) {
+  const bool build_bounding_circles = GetParam();
+  const GraphId id(501522, 2, 0);
+  const auto t = GraphTile::Create(VALHALLA_SOURCE_DIR "test/data/bin_tiles/no_bin", id);
+  ASSERT_TRUE(t && t->header()) << "Couldn't load test tile";
+  const std::string bin_dir = std::string("test/data/bin_tiles/read_while_adding") +
+                              (build_bounding_circles ? "_circles" : "");
+
+  bins_t bins;
+  for (auto& bin : bins)
+    bin.resize(1000, std::make_pair(id, DiscretizedBoundingCircle()));
+  GraphTileBuilder::AddBins(bin_dir, t, bins, build_bounding_circles);
+  const auto expected = GraphTile::Create(bin_dir, id);
+  const auto size = expected->header()->end_offset();
+
+  std::atomic<bool> done{false};
+  std::thread writer([&] {
+    for (int i = 0; i < 200; ++i)
+      GraphTileBuilder::AddBins(bin_dir, t, bins, build_bounding_circles);
+    done = true;
+  });
+  size_t incomplete = 0;
+  do {
+    try {
+      const auto tile = GraphTile::Create(bin_dir, id);
+      if (!tile || tile->header()->end_offset() != size ||
+          memcmp(tile->header(), expected->header(), size) != 0)
+        ++incomplete;
+    } catch (const std::exception&) { ++incomplete; }
+  } while (!done);
+  writer.join();
+  EXPECT_EQ(incomplete, 0);
 }
 INSTANTIATE_TEST_SUITE_P(With_Without_BoundingCircles, AddBinTest, testing::Values(false, true));
 

@@ -1337,7 +1337,9 @@ void GraphTileBuilder::AddBins(const std::string& tile_dir,
   if (!std::filesystem::exists(filename.parent_path())) {
     std::filesystem::create_directories(filename.parent_path());
   }
-  tile_ostream in_mem(filename, header);
+  // Threads may read the tile while it's rewritten, so it's replaced atomically like in StoreTileData
+  const std::filesystem::path tmp_filename = tmp_tile_path(filename);
+  tile_ostream in_mem(tmp_filename, header);
 
   // a bunch of stuff between header and bins
   const auto* begin = reinterpret_cast<const char*>(tile->header()) + sizeof(GraphTileHeader);
@@ -1384,6 +1386,7 @@ void GraphTileBuilder::AddBins(const std::string& tile_dir,
   }
 
   in_mem.finalize();
+  filesystem_utils::rename_replace(tmp_filename, filename);
 }
 
 // Add a predicted speed profile for a directed edge.
