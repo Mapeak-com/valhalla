@@ -644,10 +644,11 @@ TEST(GraphParser, TestParseWaysConcurrency) {
     boost::property_tree::ptree conf;
     rapidjson::read_json(config_file, conf);
     conf.put("mjolnir.concurrency", concurrency);
-    Parsed parsed{
+    Parsed parsed;
+    parsed.osmdata =
         PBFGraphParser::ParseWays(conf.get_child("mjolnir"),
                                   {VALHALLA_SOURCE_DIR "test/data/utrecht_netherlands.osm.pbf"},
-                                  ways_file, way_nodes_file, access_file)};
+                                  ways_file, way_nodes_file, access_file);
     for (const auto& way : sequence<OSMWay>(ways_file, false))
       parsed.ways.push_back(way);
     for (const auto& way_node : sequence<OSMWayNode>(way_nodes_file, false))
