@@ -12,14 +12,14 @@
 * **Enhancement**
    * ADDED: Support more `bridge` tag values [#6544](https://github.com/valhalla/valhalla/pull/6544)
    * ADDED: `turn_restrictions` layer to `/tile` [#6536](https://github.com/valhalla/valhalla/pull/6536)
-   * CHANGED: Complex restriction building and graph validation lock only the tile queue, for faster builds on many threads [#XXXX](https://github.com/valhalla/valhalla/pull/XXXX)
+   * CHANGED: Complex restriction building and graph validation lock only the tile queue, for faster builds on many threads [#11](https://github.com/Mapeak-com/valhalla/pull/11)
    * CHANGED: higher max edgeinfo offset [#6552](https://github.com/valhalla/valhalla/pull/6552)
-   * CHANGED: `ElevationBuilder` processes tiles by location, to read each elevation file fewer times [#XXXX](https://github.com/valhalla/valhalla/pull/XXXX)
+   * CHANGED: `ElevationBuilder` processes tiles by location, to read each elevation file fewer times [#10](https://github.com/Mapeak-com/valhalla/pull/10)
    * CHANGED: Faster `DoubleBucketQueue::clear()` [#6589](https://github.com/valhalla/valhalla/pull/6589)
    * CHANGED: Faster untagged OSM Nodes parsing [#6593](https://github.com/valhalla/valhalla/pull/6593)
    * ADDED: Indonesian (`id-ID`) narrative language [#6596](https://github.com/valhalla/valhalla/pull/6596)
    * CHANGED: Index way nodes by node id instead of sorting them twice, for faster OSM node parsing [#6612](https://github.com/valhalla/valhalla/pull/6612)
-   * CHANGED: Multithreaded `HierarchyBuilder` tile forming [#XXXX](https://github.com/valhalla/valhalla/pull/XXXX)
+   * CHANGED: Multithreaded `HierarchyBuilder` tile forming [#9](https://github.com/Mapeak-com/valhalla/pull/9)
    * ADDED: Per-direction destination-only [#6551](https://github.com/valhalla/valhalla/pull/6551)
 
 ## Release Date: 2026-11-16 Valhalla 3.9.3
