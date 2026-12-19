@@ -26,6 +26,7 @@
    * CHANGED: Index way nodes by node id instead of sorting them twice, for faster OSM node parsing [#6612](https://github.com/valhalla/valhalla/pull/6612)
    * CHANGED: Multithreaded `HierarchyBuilder` tile forming [#9](https://github.com/Mapeak-com/valhalla/pull/9)
    * ADDED: Per-direction destination-only [#6551](https://github.com/valhalla/valhalla/pull/6551)
+   * CHANGED: Multithreaded building of "only" turn restrictions [#18](https://github.com/Mapeak-com/valhalla/pull/18)
    * CHANGED: allocate `EdgeStatus` arrays in blocks on first use to cut CostMatrix memory [#6606](https://github.com/valhalla/valhalla/pull/6606)
    * CHANGED: faster creation of the tar's `index.bin` in `valhalla_build_extract` [#6629](https://github.com/valhalla/valhalla/pull/6629)
 
