@@ -302,6 +302,7 @@ void HandleOnlyRestrictionProperties(const std::vector<Result>& results,
   std::mutex lock;
   std::vector<std::exception_ptr> errors(concurrency);
   std::vector<std::thread> threads;
+  threads.reserve(concurrency);
   for (size_t t = 0; t < concurrency; ++t) {
     threads.emplace_back([&, t]() {
       try {
