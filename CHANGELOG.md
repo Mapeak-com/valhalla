@@ -24,6 +24,7 @@
    * CHANGED: Index way nodes by node id instead of sorting them twice, for faster OSM node parsing [#6612](https://github.com/valhalla/valhalla/pull/6612)
    * CHANGED: Multithreaded `HierarchyBuilder` tile forming [#9](https://github.com/Mapeak-com/valhalla/pull/9)
    * ADDED: Per-direction destination-only [#6551](https://github.com/valhalla/valhalla/pull/6551)
+   * CHANGED: allocate `EdgeStatus` arrays in blocks on first use to cut CostMatrix memory [#6606](https://github.com/valhalla/valhalla/pull/6606)
 
 ## Release Date: 2026-11-16 Valhalla 3.9.3
 * **Removed**
