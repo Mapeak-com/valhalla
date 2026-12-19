@@ -1,3 +1,4 @@
+#include "baldr/graphreader.h"
 #include "gurka.h"
 
 #include <gtest/gtest.h>
@@ -134,5 +135,45 @@ TEST(OnlyRestrictions, ManyNeighbours) {
         EXPECT_STREQ(e.what(), "No path could be found for input");
       }
     }
+  }
+}
+
+TEST(OnlyRestrictions, NeighboursOfOtherLevel) {
+  const std::string ascii_map = R"(
+         F    E
+         |    |
+    A----B----C----D
+)";
+
+  const gurka::ways ways = {
+      {"AB", {{"highway", "primary"}}},     {"BC", {{"highway", "primary"}}},
+      {"CD", {{"highway", "primary"}}},     {"BF", {{"highway", "residential"}}},
+      {"CE", {{"highway", "residential"}}},
+  };
+
+  const gurka::relations relations = {
+      {{
+           {gurka::way_member, "AB", "from"},
+           {gurka::way_member, "BC", "via"},
+           {gurka::way_member, "CD", "to"},
+       },
+       {
+           {"type", "restriction"},
+           {"restriction", "only_straight_on"},
+       }},
+  };
+
+  const auto layout = gurka::detail::map_to_coordinates(ascii_map, 100, {5.1, 52.1});
+  auto map =
+      gurka::buildtiles(layout, ways, {}, relations, "test/data/only_restrictions_other_level");
+
+  // The edges to and from the neighbours are in the same tile, and each gets another property
+  baldr::GraphReader reader(map.config.get_child("mjolnir"));
+  for (const auto& [from, to] : {std::pair{"B", "F"}, std::pair{"C", "E"}}) {
+    const auto [edge_id, edge] = gurka::findEdgeByNodes(reader, map.nodes, from, to);
+    const auto [opp_edge_id, opp_edge] = gurka::findEdgeByNodes(reader, map.nodes, to, from);
+    ASSERT_EQ(edge_id.tile_base(), opp_edge_id.tile_base());
+    EXPECT_TRUE(edge->end_restriction());
+    EXPECT_TRUE(opp_edge->part_of_complex_restriction());
   }
 }
