@@ -280,47 +280,65 @@ struct Result {
 };
 
 void HandleOnlyRestrictionProperties(const std::vector<Result>& results,
-                                     const boost::property_tree::ptree& config) {
+                                     const boost::property_tree::ptree& config,
+                                     const size_t concurrency) {
   SCOPED_TIMER();
-  std::unordered_map<GraphId, std::vector<const ComplexRestrictionBuilder*>> restrictions;
-  std::unordered_map<GraphId, std::vector<GraphId>> part_of_restriction;
+  struct TileUpdate {
+    std::vector<const ComplexRestrictionBuilder*> restrictions;
+    std::vector<GraphId> part_of_restriction;
+  };
+  std::unordered_map<GraphId, TileUpdate> updates;
   for (const auto& res : results) {
     for (const auto& restriction : res.restrictions) {
-      restrictions[restriction.to_graphid().tile_base()].push_back(&restriction);
+      updates[restriction.to_graphid().tile_base()].restrictions.push_back(&restriction);
     }
     for (const auto& edge_id : res.part_of_restriction) {
-      part_of_restriction[edge_id.tile_base()].push_back(edge_id);
+      updates[edge_id.tile_base()].part_of_restriction.push_back(edge_id);
     }
   }
 
-  GraphReader reader(config);
-  for (const auto& i : restrictions) {
-    GraphId tile_id = i.first;
-    auto tile = reader.GetGraphTile(tile_id);
-    if (!tile)
-      continue;
+  const GraphReader reader(config);
+  auto next_update = updates.cbegin();
+  std::mutex lock;
+  std::vector<std::exception_ptr> errors(concurrency);
+  std::vector<std::thread> threads;
+  for (size_t t = 0; t < concurrency; ++t) {
+    threads.emplace_back([&, t]() {
+      try {
+        while (true) {
+          std::unique_lock<std::mutex> guard(lock);
+          if (next_update == updates.cend()) {
+            break;
+          }
+          const auto& [tile_id, update] = *next_update++;
+          guard.unlock();
 
-    GraphTileBuilder tile_builder(reader.tile_dir(), tile_id, true);
-    for (auto restriction : i.second) {
-      tile_builder.AddForwardComplexRestriction(*restriction);
-      DirectedEdge& edge = tile_builder.directededge_builder(restriction->to_graphid().id());
-      edge.set_end_restriction(edge.end_restriction() | restriction->modes());
-    }
-    tile_builder.StoreTileData();
+          if (!reader.DoesTileExist(tile_id)) {
+            continue;
+          }
+
+          GraphTileBuilder tile_builder(reader.tile_dir(), tile_id, true);
+          for (auto restriction : update.restrictions) {
+            tile_builder.AddForwardComplexRestriction(*restriction);
+            DirectedEdge& edge = tile_builder.directededge_builder(restriction->to_graphid().id());
+            edge.set_end_restriction(edge.end_restriction() | restriction->modes());
+          }
+          for (GraphId edge_id : update.part_of_restriction) {
+            DirectedEdge& edge = tile_builder.directededge_builder(edge_id.id());
+            edge.complex_restriction(true);
+          }
+          tile_builder.StoreTileData();
+        }
+      } catch (...) { errors[t] = std::current_exception(); }
+    });
   }
-
-  for (const auto& i : part_of_restriction) {
-    GraphId tile_id = i.first;
-    auto tile = reader.GetGraphTile(tile_id);
-    if (!tile)
-      continue;
-
-    GraphTileBuilder tile_builder(reader.tile_dir(), tile_id, true);
-    for (GraphId edge_id : i.second) {
-      DirectedEdge& edge = tile_builder.directededge_builder(edge_id.id());
-      edge.complex_restriction(true);
+  for (auto& thread : threads) {
+    thread.join();
+  }
+  for (const auto& error : errors) {
+    if (error) {
+      std::rethrow_exception(error);
     }
-    tile_builder.StoreTileData();
   }
 }
 
@@ -783,7 +801,7 @@ void RestrictionBuilder::Build(const boost::property_tree::ptree& pt,
       }
     }
 
-    HandleOnlyRestrictionProperties(results, hierarchy_properties);
+    HandleOnlyRestrictionProperties(results, hierarchy_properties, threads.size());
 
     [[maybe_unused]] uint32_t forward_restrictions_count = 0;
     [[maybe_unused]] uint32_t reverse_restrictions_count = 0;
