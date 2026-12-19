@@ -10,6 +10,7 @@
 extern "C" {
 #include <lauxlib.h>
 #include <lua.h>
+#include <luajit.h>
 #include <lualib.h>
 }
 
@@ -47,6 +48,8 @@ LuaTagTransform::LuaTagTransform(const std::string& lua) {
   // create a new lua state
   state_ = luaL_newstate();
   luaL_openlibs(state_);
+  // The JIT compiler keeps changing the memory protection of its code, which stalls all threads
+  luaJIT_setmode(state_, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF);
   luaL_dostring(state_, lua.c_str());
 
   // check that various functions exist
