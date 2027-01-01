@@ -12,6 +12,8 @@
    * FIXED: stalls and memory jumps when a long-lived connection closes, by upgrading prime_server to 0.14.1 [#6616](https://github.com/valhalla/valhalla/issues/6616)
    * FIXED: don't apply destination only penalty on always allowed edges [#6599](https://github.com/valhalla/valhalla/pull/6599)
    * FIXED: handle exact vertex distance in `HeadingAlongPolyline` and `HeadingAtEndOfPolyline` [#6638](https://github.com/valhalla/valhalla/pull/6638)
+   * FIXED: build failure with GCC 14 in `src/loki/street_name.cc` (`-Werror=range-loop-construct`) [#6698](https://github.com/valhalla/valhalla/pull/6698)
+   * FIXED: memory leak when looking up frequency based transit departures [#6699](https://github.com/valhalla/valhalla/pull/6699)
 * **Enhancement**
    * ADDED: Support more `bridge` tag values [#6544](https://github.com/valhalla/valhalla/pull/6544)
    * ADDED: Regression tests for complex restriction building and graph validation [#13](https://github.com/Mapeak-com/valhalla/pull/13)
@@ -29,6 +31,7 @@
    * ADDED: Per-direction destination-only [#6551](https://github.com/valhalla/valhalla/pull/6551)
    * CHANGED: Multithreaded building of "only" turn restrictions [#18](https://github.com/Mapeak-com/valhalla/pull/18)
    * CHANGED: allocate `EdgeStatus` arrays in blocks on first use to cut CostMatrix memory [#6606](https://github.com/valhalla/valhalla/pull/6606)
+   * ADDED: Support Mapterhorn PMTiles elevation [#6558](https://github.com/valhalla/valhalla/pull/6558)
    * CHANGED: faster creation of the tar's `index.bin` in `valhalla_build_extract` [#6629](https://github.com/valhalla/valhalla/pull/6629)
 
 ## Release Date: 2026-11-16 Valhalla 3.9.3
