@@ -41,8 +41,8 @@ if [[ $1 == "build_tiles" ]]; then
   fi
 
   # set 775/664 permissions on all created files
-  find "${CUSTOM_FILES}" -type d -exec chmod 775 {} \;
-  find "${CUSTOM_FILES}" -type f -exec chmod 664 {} \;
+  find "${CUSTOM_FILES}" -type d -exec chmod 775 {} + || true
+  find "${CUSTOM_FILES}" -type f -exec chmod 664 {} + || true
 
   if [[ ${serve_tiles} == "True" ]]; then
     if test -f ${CONFIG_FILE}; then

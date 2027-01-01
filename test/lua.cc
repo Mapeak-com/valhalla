@@ -29,6 +29,22 @@ struct TagsBuilder {
   }
 };
 
+TEST(Lua, JitCompilerIsOff) {
+  mjolnir::LuaTagTransform lua(R"(
+    function nodes_proc(kv, nokeys) return 0, kv end
+    function ways_proc(kv, nokeys)
+      kv["jit"] = tostring(jit.status())
+      return 0, kv, 0, 0
+    end
+    function rels_proc(kv, nokeys) return 0, kv end
+  )");
+
+  TagsBuilder tags;
+  tags.insert({"highway", "primary"});
+  auto results = lua.Transform(mjolnir::OSMType::kWay, 1, tags.get());
+  ASSERT_EQ(results["jit"], "false");
+}
+
 TEST(Lua, ZeroMantissa) {
   mjolnir::LuaTagTransform lua(std::string(lua_graph_lua, lua_graph_lua + lua_graph_lua_len));
 

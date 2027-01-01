@@ -6,6 +6,7 @@
 #include "midgard/sequence.h"
 #include "mjolnir/bssbuilder.h"
 #include "mjolnir/graphbuilder.h"
+#include "mjolnir/osmaccess.h"
 #include "mjolnir/osmnode.h"
 #include "mjolnir/pbfgraphparser.h"
 #include "proto/common.pb.h"
@@ -13,9 +14,15 @@
 #include <boost/property_tree/ptree.hpp>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <set>
+#include <tuple>
+#include <vector>
 
 #if !defined(VALHALLA_SOURCE_DIR)
 #define VALHALLA_SOURCE_DIR
@@ -619,6 +626,97 @@ TEST(GraphParser, TestBike) {
 TEST(GraphParser, TestBus) {
   // write the tiles with it
   Bus(config_file);
+}
+
+TEST(GraphParser, TestParseWaysConcurrency) {
+  struct Parsed {
+    OSMData osmdata;
+    std::vector<OSMWay> ways;
+    std::vector<OSMWayNode> way_nodes;
+    std::vector<OSMAccess> access;
+    std::vector<std::string> sorted_names;
+
+    std::string name(const OSMWay& way) const {
+      return sorted_names.at(way.name_index_);
+    }
+  };
+  const auto parse = [](uint32_t concurrency) {
+    boost::property_tree::ptree conf;
+    rapidjson::read_json(config_file, conf);
+    conf.put("mjolnir.concurrency", concurrency);
+    Parsed parsed;
+    parsed.osmdata =
+        PBFGraphParser::ParseWays(conf.get_child("mjolnir"),
+                                  {VALHALLA_SOURCE_DIR "test/data/utrecht_netherlands.osm.pbf"},
+                                  ways_file, way_nodes_file, access_file);
+    for (const auto& way : sequence<OSMWay>(ways_file, false))
+      parsed.ways.push_back(way);
+    for (const auto& way_node : sequence<OSMWayNode>(way_nodes_file, false))
+      parsed.way_nodes.push_back(way_node);
+    for (const auto& access : sequence<OSMAccess>(access_file, false))
+      parsed.access.push_back(access);
+
+    const auto& names = parsed.osmdata.name_offset_map;
+    std::map<std::string, uint32_t> sorted_names;
+    for (uint32_t i = 0; i <= names.Size(); ++i)
+      sorted_names[names.name(i)] = 0;
+    uint32_t index = 0;
+    for (auto& name : sorted_names) {
+      name.second = index++;
+      parsed.sorted_names.push_back(name.first);
+    }
+    std::vector<uint32_t> indexes;
+    for (uint32_t i = 0; i <= names.Size(); ++i)
+      indexes.push_back(sorted_names[names.name(i)]);
+    for (auto& way : parsed.ways)
+      way.remap_names(indexes);
+    return parsed;
+  };
+
+  const auto serial = parse(1);
+  const auto parallel = parse(4);
+
+  EXPECT_EQ(serial.osmdata.osm_way_count, serial.ways.size());
+  EXPECT_EQ(serial.osmdata.osm_way_node_count, serial.way_nodes.size());
+  EXPECT_EQ(serial.osmdata.osm_way_count, parallel.osmdata.osm_way_count);
+  EXPECT_EQ(serial.osmdata.osm_way_node_count, parallel.osmdata.osm_way_node_count);
+  EXPECT_EQ(serial.osmdata.max_way_id, parallel.osmdata.max_way_id);
+  EXPECT_EQ(serial.osmdata.max_changeset_id_, parallel.osmdata.max_changeset_id_);
+  EXPECT_EQ(serial.sorted_names, parallel.sorted_names);
+  const auto restrictions = [](const OSMData& osmdata) {
+    std::multiset<std::tuple<uint64_t, uint64_t, uint16_t>> result;
+    for (const auto& [way_id, restriction] : osmdata.access_restrictions)
+      result.emplace(way_id, restriction.value(), restriction.modes());
+    return result;
+  };
+  EXPECT_EQ(restrictions(serial.osmdata), restrictions(parallel.osmdata));
+
+  ASSERT_EQ(serial.ways.size(), parallel.ways.size());
+  for (size_t i = 0; i < serial.ways.size(); ++i) {
+    ASSERT_EQ(memcmp(&serial.ways[i], &parallel.ways[i], sizeof(OSMWay)), 0)
+        << "way " << serial.ways[i].way_id();
+  }
+  ASSERT_EQ(serial.access.size(), parallel.access.size());
+  EXPECT_EQ(memcmp(serial.access.data(), parallel.access.data(),
+                   serial.access.size() * sizeof(OSMAccess)),
+            0);
+
+  const auto boshoeve = std::find_if(parallel.ways.begin(), parallel.ways.end(),
+                                     [](const OSMWay& way) { return way.way_id() == 377219285; });
+  ASSERT_NE(boshoeve, parallel.ways.end());
+  EXPECT_EQ(parallel.name(*boshoeve), "Boshoeve");
+
+  ASSERT_EQ(serial.way_nodes.size(), parallel.way_nodes.size());
+  size_t node_index = 0;
+  for (size_t way_index = 0; way_index < serial.ways.size(); ++way_index) {
+    for (size_t i = 0; i < serial.ways[way_index].node_count(); ++i, ++node_index) {
+      const auto& expected = serial.way_nodes.at(node_index);
+      const auto& actual = parallel.way_nodes.at(node_index);
+      ASSERT_EQ(expected.way_index, way_index);
+      ASSERT_EQ(expected.way_shape_node_index, i);
+      ASSERT_EQ(memcmp(&expected, &actual, sizeof(OSMWayNode)), 0) << "node " << node_index;
+    }
+  }
 }
 
 TEST(GraphParser, TestImportBssNode) {

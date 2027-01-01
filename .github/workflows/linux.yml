@@ -1,6 +1,7 @@
 name: linux
 
 on:
+  workflow_call: {} # Keep for zstadler/valhalla
   push:
     paths-ignore:
       - "*.md"
@@ -201,6 +202,7 @@ jobs:
           verbose: true
 
   arm_build:
+    continue-on-error: true # Keep for zstadler/valhalla
     name: arm
     runs-on: ubuntu-24.04-arm
     needs: [lint]

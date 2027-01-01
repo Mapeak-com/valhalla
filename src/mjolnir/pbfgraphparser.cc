@@ -14,6 +14,7 @@
 #include "mjolnir/util.h"
 #include "proto/common.pb.h"
 #include "scoped_timer.h"
+#include "way_node_index.h"
 
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/join.hpp>
@@ -24,6 +25,7 @@
 #include <osmium/io/xml_input.hpp>
 #endif
 
+#include <limits>
 #include <thread>
 #include <utility>
 
@@ -35,7 +37,7 @@ namespace {
 
 // Limits number of Lua workers in `PBFGraphParser::ParseWays()`.
 // Increase this number if downstream processing can handle more.
-constexpr size_t kMaxLuaConcurrency = 8;
+constexpr size_t kMaxLuaConcurrency = 32;
 // Number of OSM pbf buffers per Lua worker in `PBFGraphParser::ParseWays()`.
 constexpr size_t kOsmBuffersPerLua = 4;
 // Number of processed OSM pbf buffers (buffer has many ways) per Lua worker. That one should be
@@ -43,6 +45,25 @@ constexpr size_t kOsmBuffersPerLua = 4;
 // buffer allows Lua workers not to stuck if next needed buffer takes more time than others.
 constexpr size_t kWaysChunksPerLua = 8;
 constexpr char kExceptDestinationRestrictionFlag = '~';
+
+// No location packs to this, as set_latlng() never stores 0xFFFFFFFE in lng7_
+constexpr uint64_t kMissingCoords = 0xFFFFFFFEull;
+
+// Packs a node's location into one word, lat7_ high and lng7_ low
+uint64_t PackCoords(const OSMNode& node) {
+  return (uint64_t(node.lat7_) << 32) | node.lng7_;
+}
+
+void UnpackCoords(uint64_t coords, OSMNode& node) {
+  node.lat7_ = static_cast<uint32_t>(coords >> 32);
+  node.lng7_ = static_cast<uint32_t>(coords);
+}
+
+// A tagged node's data, with its rank among the nodes the kept ways reference
+struct TaggedNode {
+  uint64_t rank;
+  OSMNode node;
+};
 
 // Convenience method to get a number from a string. Uses try/catch in case
 // to_int throws an exception
@@ -162,7 +183,11 @@ private:
 // Construct PBFGraphParser based on properties file and input PBF extract
 struct graph_parser {
   graph_parser(const boost::property_tree::ptree& pt, OSMData& osmdata)
-      : lua_(get_lua(pt)), osmdata_(osmdata) {
+      : graph_parser(pt, osmdata, get_lua(pt)) {
+  }
+
+  graph_parser(const boost::property_tree::ptree& pt, OSMData& osmdata, const std::string& lua_script)
+      : lua_(lua_script), osmdata_(osmdata) {
     current_way_node_index_ = last_node_ = last_way_ = last_relation_ = 0;
 
     highway_cutoff_rc_ = RoadClass::kPrimary;
@@ -1037,7 +1062,7 @@ struct graph_parser {
         ConditionalSpeedLimit limit = {};
         limit.td_ = TimeDomain(v);
         limit.speed_ = speed;
-        osmdata_.conditional_speeds.emplace(osmid_, limit);
+        parsed_ways_.conditional_speeds.emplace_back(osmid_, limit);
       }
     };
     tag_handlers_["truck_route"] = [this]() {
@@ -1050,8 +1075,7 @@ struct graph_parser {
       set_access_restriction_value(restriction, tag_.second, [](const std::string& val) {
         return val == "true" ? true : false;
       });
-      osmdata_.access_restrictions.insert(
-          AccessRestrictionsMultiMap::value_type(osmid_, restriction));
+      parsed_ways_.access_restrictions.emplace_back(osmid_, restriction);
     };
     tag_handlers_["hazmat_forward"] = [this]() {
       OSMAccessRestriction restriction;
@@ -1061,8 +1085,7 @@ struct graph_parser {
       set_access_restriction_value(restriction, tag_.second, [](const std::string& val) {
         return val == "true" ? true : false;
       });
-      osmdata_.access_restrictions.insert(
-          AccessRestrictionsMultiMap::value_type(osmid_, restriction));
+      parsed_ways_.access_restrictions.emplace_back(osmid_, restriction);
     };
     tag_handlers_["hazmat_backward"] = [this]() {
       OSMAccessRestriction restriction;
@@ -1072,8 +1095,7 @@ struct graph_parser {
       set_access_restriction_value(restriction, tag_.second, [](const std::string& val) {
         return val == "true" ? true : false;
       });
-      osmdata_.access_restrictions.insert(
-          AccessRestrictionsMultiMap::value_type(osmid_, restriction));
+      parsed_ways_.access_restrictions.emplace_back(osmid_, restriction);
     };
     tag_handlers_["maxheight"] = [this]() {
       OSMAccessRestriction restriction;
@@ -1081,8 +1103,7 @@ struct graph_parser {
       restriction.set_modes(kTruckAccess | kAutoAccess | kHOVAccess | kTaxiAccess | kBusAccess);
       set_access_restriction_value(restriction, tag_.second,
                                    [](const std::string& val) { return to_float(val) * 100; });
-      osmdata_.access_restrictions.insert(
-          AccessRestrictionsMultiMap::value_type(osmid_, restriction));
+      parsed_ways_.access_restrictions.emplace_back(osmid_, restriction);
     };
     tag_handlers_["maxheight_forward"] = [this]() {
       OSMAccessRestriction restriction;
@@ -1091,8 +1112,7 @@ struct graph_parser {
       restriction.set_direction(AccessRestrictionDirection::kForward);
       set_access_restriction_value(restriction, tag_.second,
                                    [](const std::string& val) { return to_float(val) * 100; });
-      osmdata_.access_restrictions.insert(
-          AccessRestrictionsMultiMap::value_type(osmid_, restriction));
+      parsed_ways_.access_restrictions.emplace_back(osmid_, restriction);
     };
     tag_handlers_["maxheight_backward"] = [this]() {
       OSMAccessRestriction restriction;
@@ -1101,8 +1121,7 @@ struct graph_parser {
       restriction.set_direction(AccessRestrictionDirection::kBackward);
       set_access_restriction_value(restriction, tag_.second,
                                    [](const std::string& val) { return to_float(val) * 100; });
-      osmdata_.access_restrictions.insert(
-          AccessRestrictionsMultiMap::value_type(osmid_, restriction));
+      parsed_ways_.access_restrictions.emplace_back(osmid_, restriction);
     };
     tag_handlers_["maxwidth"] = [this]() {
       OSMAccessRestriction restriction;
@@ -1110,8 +1129,7 @@ struct graph_parser {
       restriction.set_modes(kTruckAccess | kAutoAccess | kHOVAccess | kTaxiAccess | kBusAccess);
       set_access_restriction_value(restriction, tag_.second,
                                    [](const std::string& val) { return to_float(val) * 100; });
-      osmdata_.access_restrictions.insert(
-          AccessRestrictionsMultiMap::value_type(osmid_, restriction));
+      parsed_ways_.access_restrictions.emplace_back(osmid_, restriction);
     };
     tag_handlers_["maxwidth_forward"] = [this]() {
       OSMAccessRestriction restriction;
@@ -1120,8 +1138,7 @@ struct graph_parser {
       restriction.set_direction(AccessRestrictionDirection::kForward);
       set_access_restriction_value(restriction, tag_.second,
                                    [](const std::string& val) { return to_float(val) * 100; });
-      osmdata_.access_restrictions.insert(
-          AccessRestrictionsMultiMap::value_type(osmid_, restriction));
+      parsed_ways_.access_restrictions.emplace_back(osmid_, restriction);
     };
     tag_handlers_["maxwidth_backward"] = [this]() {
       OSMAccessRestriction restriction;
@@ -1130,8 +1147,7 @@ struct graph_parser {
       restriction.set_direction(AccessRestrictionDirection::kBackward);
       set_access_restriction_value(restriction, tag_.second,
                                    [](const std::string& val) { return to_float(val) * 100; });
-      osmdata_.access_restrictions.insert(
-          AccessRestrictionsMultiMap::value_type(osmid_, restriction));
+      parsed_ways_.access_restrictions.emplace_back(osmid_, restriction);
     };
     tag_handlers_["maxlength"] = [this]() {
       OSMAccessRestriction restriction;
@@ -1139,8 +1155,7 @@ struct graph_parser {
       restriction.set_modes(kTruckAccess | kAutoAccess | kHOVAccess | kTaxiAccess | kBusAccess);
       set_access_restriction_value(restriction, tag_.second,
                                    [](const std::string& val) { return to_float(val) * 100; });
-      osmdata_.access_restrictions.insert(
-          AccessRestrictionsMultiMap::value_type(osmid_, restriction));
+      parsed_ways_.access_restrictions.emplace_back(osmid_, restriction);
     };
     tag_handlers_["maxlength_forward"] = [this]() {
       OSMAccessRestriction restriction;
@@ -1149,8 +1164,7 @@ struct graph_parser {
       restriction.set_direction(AccessRestrictionDirection::kForward);
       set_access_restriction_value(restriction, tag_.second,
                                    [](const std::string& val) { return to_float(val) * 100; });
-      osmdata_.access_restrictions.insert(
-          AccessRestrictionsMultiMap::value_type(osmid_, restriction));
+      parsed_ways_.access_restrictions.emplace_back(osmid_, restriction);
     };
     tag_handlers_["maxlength_backward"] = [this]() {
       OSMAccessRestriction restriction;
@@ -1159,8 +1173,7 @@ struct graph_parser {
       restriction.set_direction(AccessRestrictionDirection::kBackward);
       set_access_restriction_value(restriction, tag_.second,
                                    [](const std::string& val) { return to_float(val) * 100; });
-      osmdata_.access_restrictions.insert(
-          AccessRestrictionsMultiMap::value_type(osmid_, restriction));
+      parsed_ways_.access_restrictions.emplace_back(osmid_, restriction);
     };
     tag_handlers_["maxweight"] = [this]() {
       OSMAccessRestriction restriction;
@@ -1168,8 +1181,7 @@ struct graph_parser {
       restriction.set_modes(kTruckAccess | kAutoAccess | kHOVAccess | kTaxiAccess | kBusAccess);
       set_access_restriction_value(restriction, tag_.second,
                                    [](const std::string& val) { return to_float(val) * 100; });
-      osmdata_.access_restrictions.insert(
-          AccessRestrictionsMultiMap::value_type(osmid_, restriction));
+      parsed_ways_.access_restrictions.emplace_back(osmid_, restriction);
     };
     tag_handlers_["maxweight_forward"] = [this]() {
       OSMAccessRestriction restriction;
@@ -1178,8 +1190,7 @@ struct graph_parser {
       restriction.set_direction(AccessRestrictionDirection::kForward);
       set_access_restriction_value(restriction, tag_.second,
                                    [](const std::string& val) { return to_float(val) * 100; });
-      osmdata_.access_restrictions.insert(
-          AccessRestrictionsMultiMap::value_type(osmid_, restriction));
+      parsed_ways_.access_restrictions.emplace_back(osmid_, restriction);
     };
     tag_handlers_["maxweight_backward"] = [this]() {
       OSMAccessRestriction restriction;
@@ -1188,8 +1199,7 @@ struct graph_parser {
       restriction.set_direction(AccessRestrictionDirection::kBackward);
       set_access_restriction_value(restriction, tag_.second,
                                    [](const std::string& val) { return to_float(val) * 100; });
-      osmdata_.access_restrictions.insert(
-          AccessRestrictionsMultiMap::value_type(osmid_, restriction));
+      parsed_ways_.access_restrictions.emplace_back(osmid_, restriction);
     };
     tag_handlers_["maxaxleload"] = [this]() {
       OSMAccessRestriction restriction;
@@ -1197,8 +1207,7 @@ struct graph_parser {
       restriction.set_modes(kTruckAccess);
       set_access_restriction_value(restriction, tag_.second,
                                    [](const std::string& val) { return to_float(val) * 100; });
-      osmdata_.access_restrictions.insert(
-          AccessRestrictionsMultiMap::value_type(osmid_, restriction));
+      parsed_ways_.access_restrictions.emplace_back(osmid_, restriction);
     };
     tag_handlers_["maxaxles"] = [this]() {
       OSMAccessRestriction restriction;
@@ -1206,8 +1215,7 @@ struct graph_parser {
       set_access_restriction_value(restriction, tag_.second,
                                    [](const std::string& val) { return to_float(val); });
       restriction.set_modes(kTruckAccess);
-      osmdata_.access_restrictions.insert(
-          AccessRestrictionsMultiMap::value_type(osmid_, restriction));
+      parsed_ways_.access_restrictions.emplace_back(osmid_, restriction);
     };
     tag_handlers_["hov_type"] = [this]() {
       // If this tag is set then the way is either HOV-2 or HOV-3.
@@ -2088,6 +2096,9 @@ struct graph_parser {
     bss_nodes_->push_back({n, bss_info_index});
   }
 
+  // Keeps the location of a node the kept ways reference, and its data if it has tags. A node
+  // referenced more than once is an intersection so it is counted here, FillWayNodes() counts
+  // the rest. A node in more than one input file is kept as the first one has it.
   void node(const osmium::Node& node) {
     changeset(node.changeset());
 
@@ -2098,26 +2109,11 @@ struct graph_parser {
     }
     last_node_ = osmid;
 
-    // if we found all of the node ids we were looking for already we can bail
-    if (current_way_node_index_ >= way_nodes_->size()) {
+    if (!way_node_index_->contains(osmid)) {
       return;
     }
-
-    // if the current osmid of this node of this pbf file is greater than the waynode we are looking
-    // for then it must be in another pbf file. so we need to move on to the next waynode that could
-    // possibly actually be in this pbf file
-    if (osmid > (*(*way_nodes_)[current_way_node_index_]).node.osmid_) {
-      current_way_node_index_ = way_nodes_->find_first_of(
-          OSMWayNode{{osmid}},
-          [](const OSMWayNode& a, const OSMWayNode& b) { return a.node.osmid_ <= b.node.osmid_; },
-          current_way_node_index_);
-    }
-
-    // if this nodes id is less than the waynode we are looking for then we know its a node we can
-    // skip because it means there were no ways that we kept that referenced it. also we could run out
-    // of waynodes to look for and in that case we are done as well
-    if (current_way_node_index_ >= way_nodes_->size() ||
-        osmid < (*(*way_nodes_)[current_way_node_index_]).node.osmid_) {
+    const uint64_t rank = way_node_index_->rank(osmid);
+    if (node_coords_[rank] != kMissingCoords) {
       return;
     }
 
@@ -2128,38 +2124,19 @@ struct graph_parser {
     n.set_id(osmid);
     n.set_latlng(node.location().lon(), node.location().lat());
     osmdata_.edge_count += n.intersection();
-
-    // If way parsing marked it as the beginning or end of a way (dead ends) we'll keep that too
-    sequence<OSMWayNode>::iterator element = (*way_nodes_)[current_way_node_index_];
-    auto way_node = *element;
-    bool intersection = n.intersection() || way_node.node.intersection_;
-
-    // If multiple ways reference this its also an intersection
-    if (!intersection && current_way_node_index_ < way_nodes_->size() - 1 &&
-        osmid == (*(*way_nodes_)[current_way_node_index_ + 1]).node.osmid_) {
-      intersection = true;
-    }
-
-    // Finally set the intersection flag for any reason that we outlined above
-    if (intersection) {
-      n.set_intersection(true);
+    if (way_node_index_->shared(osmid)) {
       osmdata_.node_count++;
+      osmdata_.edge_count--; // more accurate but undercounts by skipping lone edges
+    }
+    node_coords_[rank] = PackCoords(n);
+    if (!node.tags().empty()) {
+      tagged_ranks_->add(rank);
+      tagged_nodes_->push_back({rank, n});
     }
 
-    // Update all copies of this node that various ways referenced
-    while (current_way_node_index_ < way_nodes_->size() &&
-           (way_node = element = (*way_nodes_)[current_way_node_index_]).node.osmid_ == osmid) {
-      // we need to keep the duplicate flag that way parsing set
-      n.flat_loop_ = way_node.node.flat_loop_;
-      way_node.node = n;
-      element = way_node;
-      ++current_way_node_index_;
-      osmdata_.edge_count += intersection;
-    }
     if (++osmdata_.osm_node_count % 5000000 == 0) {
       LOG_DEBUG("Processed " + std::to_string(osmdata_.osm_node_count) + " nodes on ways");
     }
-    osmdata_.edge_count -= intersection; // more accurate but undercounts by skipping lone edges
   }
 
   // Returns the node attributes set by its Lua-transformed tags
@@ -2387,6 +2364,26 @@ struct graph_parser {
     uint64_t changeset_id;
   };
 
+  struct ParsedWays {
+    struct Loop {
+      uint64_t way_id;
+      size_t way_index;
+      std::vector<uint64_t> nodes;
+    };
+
+    std::vector<OSMWay> ways;
+    std::vector<OSMWayNode> way_nodes;
+    std::vector<OSMAccess> access;
+    std::vector<Loop> loops;
+    std::vector<AccessRestrictionsMultiMap::value_type> access_restrictions;
+    std::vector<ConditionalSpeedLimitsMultiMap::value_type> conditional_speeds;
+    std::vector<LinguisticMultiMap::value_type> pronunciations;
+    std::vector<LinguisticMultiMap::value_type> langs;
+    OSMData osmdata{};
+    uint64_t first_way_id = std::numeric_limits<uint64_t>::max();
+    uint64_t last_way_id = 0;
+  };
+
   static void transform_way(const osmium::Way& way,
                             LuaTagTransform& lua,
                             const Tags& empty_way_tags,
@@ -2477,7 +2474,8 @@ struct graph_parser {
 
     // Add the refs to the reference list and mark the nodes that care about when processing nodes
     loop_nodes_.clear();
-    auto way_node_index = way_nodes_->size();
+    auto& way_nodes = parsed_ways_.way_nodes;
+    auto way_node_index = way_nodes.size();
     for (size_t i = 0; i < nodes.size(); ++i) {
       const auto& node = nodes[i];
 
@@ -2492,17 +2490,14 @@ struct graph_parser {
       osm_node.intersection_ = i == 0 || i == nodes.size() - 1;
 
       // Keep the node
-      way_nodes_->push_back(
-          {osm_node, static_cast<uint32_t>(ways_->size()), static_cast<uint32_t>(i)});
+      way_nodes.push_back(
+          {osm_node, static_cast<uint32_t>(parsed_ways_.ways.size()), static_cast<uint32_t>(i)});
 
       // If this way is a loop (node occurs twice) we can make our lives way easier if we simply
       // split it up into multiple edges in the graph. If a problem is hard, avoid the problem!
       if (!inserted.second) {
         // We'll make an intersection in the middle of the loop
-        auto way_node_itr = (*way_nodes_)[way_node_index + (i + inserted.first->second) / 2];
-        auto way_node = *way_node_itr;
-        way_node.node.intersection_ = true;
-        way_node_itr = way_node;
+        way_nodes[way_node_index + (i + inserted.first->second) / 2].node.intersection_ = true;
         // Update the index in case the node is used again (a future loop)
         inserted.first->second = i;
       }
@@ -2603,7 +2598,10 @@ struct graph_parser {
         int_ref_lang_left_ = int_ref_lang_right_ = int_ref_left_w_lang_ = int_ref_right_w_lang_ = {};
 
     direction_ = int_direction_ = {};
-    direction_pronunciation_ = int_direction_pronunciation_ = {};
+    direction_pronunciation_ = direction_pronunciation_nt_sampa_ = direction_pronunciation_katakana_ =
+        direction_pronunciation_jeita_ = {};
+    int_direction_pronunciation_ = int_direction_pronunciation_nt_sampa_ =
+        int_direction_pronunciation_katakana_ = int_direction_pronunciation_jeita_ = {};
 
     const auto& surface_exists = tags.find("surface");
     has_surface_tag_ = (surface_exists != tags.end());
@@ -2710,7 +2708,7 @@ struct graph_parser {
             restriction.set_type(static_cast<AccessType>(type));
             restriction.set_modes(mode);
             restriction.set_value(v);
-            osmdata_.access_restrictions.insert({osmid_, restriction});
+            parsed_ways_.access_restrictions.emplace_back(osmid_, restriction);
           }
         }
       } else if (!is_lang_pronunciation) {
@@ -3822,12 +3820,12 @@ struct graph_parser {
     if (!way_.roundabout() && loop_nodes_.size() != nodes.size() && way_.use() == Use::kRoad &&
         way_.road_class() > RoadClass::kTertiary) {
       // Adds a loop road as a candidate to be a "culdesac" road.
-      culdesac_processor_.add_candidate(way_.way_id(), ways_->size(), nodes);
+      parsed_ways_.loops.push_back({way_.way_id(), parsed_ways_.ways.size(), nodes});
     }
 
     if (has_user_tags_) {
       way_.set_has_user_tags(true);
-      access_->push_back(osm_access_);
+      parsed_ways_.access.push_back(osm_access_);
     }
 
     if (has_pronunciation_tags_) {
@@ -3838,7 +3836,7 @@ struct graph_parser {
           ling.key_.type_ = p.first.first;
           ling.key_.alpha_ = p.first.second;
           ling.name_offset_ = p.second;
-          osmdata_.pronunciations.insert(LinguisticMultiMap::value_type(osmid_, ling));
+          parsed_ways_.pronunciations.emplace_back(osmid_, ling);
         }
       }
       for (auto const& l : langMap) {
@@ -3847,13 +3845,66 @@ struct graph_parser {
           ling.key_.type_ = l.first.first;
           ling.key_.alpha_ = l.first.second;
           ling.name_offset_ = l.second;
-          osmdata_.langs.insert(LinguisticMultiMap::value_type(osmid_, ling));
+          parsed_ways_.langs.emplace_back(osmid_, ling);
         }
       }
     }
 
     // Add the way to the list
-    ways_->push_back(way_);
+    parsed_ways_.ways.push_back(way_);
+  }
+
+  void append(ParsedWays& parsed) {
+    if (parsed.first_way_id < last_way_) {
+      throw std::runtime_error("Detected unsorted input data");
+    }
+    last_way_ = std::max(last_way_, parsed.last_way_id);
+
+    const OSMData& data = parsed.osmdata;
+    if (!data.access_restrictions.empty() || !data.conditional_speeds.empty() ||
+        !data.pronunciations.empty() || !data.langs.empty()) {
+      throw std::logic_error("Way data must be kept in ParsedWays to get its order and name indexes");
+    }
+    changeset(data.max_changeset_id_);
+    osmdata_.osm_way_count += data.osm_way_count;
+    osmdata_.osm_way_node_count += data.osm_way_node_count;
+
+    std::vector<uint32_t> name_indexes(data.name_offset_map.Size() + 1);
+    for (uint32_t i = 0; i < name_indexes.size(); ++i) {
+      name_indexes[i] = osmdata_.name_offset_map.index(data.name_offset_map.name(i));
+    }
+
+    const size_t first_way_index = ways_->size();
+    for (auto& way : parsed.ways) {
+      way.remap_names(name_indexes);
+      ways_->push_back(way);
+    }
+    for (auto& way_node : parsed.way_nodes) {
+      way_node.way_index += first_way_index;
+      way_nodes_->push_back(way_node);
+    }
+    for (const auto& access : parsed.access) {
+      access_->push_back(access);
+    }
+    for (const auto& loop : parsed.loops) {
+      culdesac_processor_.add_candidate(loop.way_id, first_way_index + loop.way_index, loop.nodes);
+    }
+
+    // One by one, as the iteration order of the maps depends on how they grow
+    for (const auto& restriction : parsed.access_restrictions) {
+      osmdata_.access_restrictions.insert(restriction);
+    }
+    for (const auto& speed : parsed.conditional_speeds) {
+      osmdata_.conditional_speeds.insert(speed);
+    }
+    for (auto& pronunciation : parsed.pronunciations) {
+      pronunciation.second.name_offset_ = name_indexes[pronunciation.second.name_offset_];
+      osmdata_.pronunciations.insert(pronunciation);
+    }
+    for (auto& lang : parsed.langs) {
+      lang.second.name_offset_ = name_indexes[lang.second.name_offset_];
+      osmdata_.langs.insert(lang);
+    }
   }
 
   void relation(const osmium::Relation& relation) {
@@ -5130,11 +5181,17 @@ struct graph_parser {
   // Ways and nodes written to file, nodes are written in the order they appear in way (shape)
   std::unique_ptr<sequence<OSMWay>> ways_;
   std::unique_ptr<sequence<OSMWayNode>> way_nodes_;
+  // While parsing nodes: which ids the way nodes reference, and the data kept for each, by rank
+  const WayNodeIndex* way_node_index_ = nullptr;
+  uint64_t* node_coords_ = nullptr;
+  WayNodeIndex* tagged_ranks_ = nullptr;
+  sequence<TaggedNode>* tagged_nodes_ = nullptr;
   // When updating the references with the node information we keep the last index we looked at
   // this lets us only have to iterate over the whole set once
   size_t current_way_node_index_;
   uint64_t last_node_, last_way_, last_relation_;
   ankerl::unordered_dense::map<uint64_t, size_t> loop_nodes_;
+  ParsedWays parsed_ways_;
 
   // user entered access
   std::unique_ptr<sequence<OSMAccess>> access_;
@@ -5174,6 +5231,102 @@ struct graph_parser {
   }
 };
 
+// Runs body(begin, end, part) over count items split into one range per thread
+template <class Body> void ForEachRange(size_t count, size_t concurrency, const Body& body) {
+  const size_t thread_count = std::max<size_t>(1, std::min(concurrency, count));
+  const size_t chunk_size = (count + thread_count - 1) / thread_count;
+  std::vector<std::thread> threads;
+  threads.reserve(thread_count);
+  for (size_t t = 0; t < thread_count; ++t) {
+    threads.emplace_back([&body, t, chunk_size, count]() {
+      body(std::min(count, t * chunk_size), std::min(count, (t + 1) * chunk_size), t);
+    });
+  }
+  for (auto& thread : threads) {
+    thread.join();
+  }
+}
+
+// Indexes the node ids the way nodes reference, in three passes: the largest id sizes the block
+// directory, then the blocks the ids fall in get their bits, then the ids are added
+WayNodeIndex BuildWayNodeIndex(const mem_map<OSMWayNode>& way_nodes, size_t concurrency) {
+  SCOPED_TIMER();
+  const OSMWayNode* data = way_nodes;
+  std::vector<uint64_t> max_ids(std::max<size_t>(1, concurrency), 0);
+  ForEachRange(way_nodes.size(), concurrency, [&](size_t begin, size_t end, size_t part) {
+    for (size_t i = begin; i < end; ++i) {
+      const uint64_t id = data[i].node.osmid_;
+      if (id < WayNodeIndex::kMaxDenseId) {
+        max_ids[part] = std::max(max_ids[part], id);
+      }
+    }
+  });
+  WayNodeIndex index(*std::max_element(max_ids.begin(), max_ids.end()));
+  ForEachRange(way_nodes.size(), concurrency, [&](size_t begin, size_t end, size_t) {
+    for (size_t i = begin; i < end; ++i) {
+      index.reserve(data[i].node.osmid_);
+    }
+  });
+  index.allocate();
+  ForEachRange(way_nodes.size(), concurrency, [&](size_t begin, size_t end, size_t) {
+    for (size_t i = begin; i < end; ++i) {
+      index.add(data[i].node.osmid_);
+    }
+  });
+  index.finalize();
+  LOG_INFO("Indexed " + std::to_string(index.size()) + " osm node ids in " +
+           std::to_string(index.bytes() >> 20) + " MiB");
+  return index;
+}
+
+// Copies the node data into the way nodes, keeping the flat_loop_ and intersection_ flags way
+// parsing set. Way nodes whose node is missing from the input are left as they are.
+void FillWayNodes(mem_map<OSMWayNode>& way_nodes,
+                  const WayNodeIndex& index,
+                  const mem_map<uint64_t>& node_coords,
+                  const WayNodeIndex& tagged_ranks,
+                  const mem_map<TaggedNode>& tagged_nodes,
+                  const OSMNode& empty_node,
+                  size_t concurrency,
+                  OSMData& osmdata) {
+  SCOPED_TIMER();
+  OSMWayNode* data = way_nodes;
+  const uint64_t* coords = node_coords;
+  const TaggedNode* tagged = tagged_nodes;
+  std::vector<int64_t> node_counts(std::max<size_t>(1, concurrency), 0);
+  std::vector<int64_t> edge_counts(node_counts.size(), 0);
+  ForEachRange(way_nodes.size(), concurrency, [&](size_t begin, size_t end, size_t part) {
+    for (size_t i = begin; i < end; ++i) {
+      OSMWayNode& way_node = data[i];
+      const uint64_t osmid = way_node.node.osmid_;
+      const uint64_t rank = index.rank(osmid);
+      if (coords[rank] == kMissingCoords) {
+        continue;
+      }
+      OSMNode n = tagged_ranks.contains(rank) ? tagged[tagged_ranks.rank(rank)].node : empty_node;
+      n.set_id(osmid);
+      UnpackCoords(coords[rank], n);
+      const bool shared = index.shared(osmid);
+      const bool intersection = n.intersection() || shared || way_node.node.intersection_;
+      if (intersection && !shared) {
+        ++node_counts[part];
+        --edge_counts[part];
+      }
+      edge_counts[part] += intersection;
+
+      n.flat_loop_ = way_node.node.flat_loop_;
+      if (intersection) {
+        n.set_intersection(true);
+      }
+      way_node.node = n;
+    }
+  });
+  for (size_t part = 0; part < node_counts.size(); ++part) {
+    osmdata.node_count += node_counts[part];
+    osmdata.edge_count += edge_counts[part];
+  }
+}
+
 } // namespace
 
 namespace valhalla {
@@ -5193,15 +5346,15 @@ OSMData PBFGraphParser::ParseWays(const boost::property_tree::ptree& pt,
   // Asymmetric multithreading (in data flow order):
   // - osmium::thread::pool for parsing PBF file
   // - 1 thread to feed the lua transform pool and guarantee the order of ways
-  // - `lua_concurrency` threads for lua transform, no more than `kMaxLuaConcurrency`
-  // - current thread for working with OSMData in `graph_parser::way()`
-  // None of them will saturate the full CPU core, so total count can be bigger than
+  // - `lua_concurrency` threads for lua transform and `graph_parser::way()`, no more than
+  //   `kMaxLuaConcurrency`
+  // - current thread for working with OSMData in `graph_parser::append()`
+  // The other threads are not expected to saturate a CPU core, so total count can be bigger than
   // `std::thread::hardware_concurrency()` or "concurrency" parameter.
   const size_t concurrency =
       std::max(static_cast<size_t>(1),
                pt.get<size_t>("concurrency", std::thread::hardware_concurrency()));
-  const size_t lua_concurrency =
-      std::clamp(concurrency - 1, static_cast<size_t>(1), kMaxLuaConcurrency);
+  const size_t lua_concurrency = std::clamp(concurrency, static_cast<size_t>(1), kMaxLuaConcurrency);
 
   LOG_INFO("Parsing files for ways: " + boost::algorithm::join(input_files, ", "));
 
@@ -5216,7 +5369,7 @@ OSMData PBFGraphParser::ParseWays(const boost::property_tree::ptree& pt,
     // These two queues maintains the order of processed ways by holding futures that correspond
     // to the promises sent to the Lua workers. Lua workers take that promises and corresponding
     // osmium buffers, process them and set the value of the promise.
-    using Ways = std::vector<graph_parser::Way>;
+    using Ways = graph_parser::ParsedWays;
     osmium::thread::Queue<std::future<Ways>> ways_queue(lua_concurrency * kWaysChunksPerLua);
     osmium::thread::Queue<std::pair<osmium::memory::Buffer, std::promise<Ways>>> buffer_queue(
         lua_concurrency * kOsmBuffersPerLua);
@@ -5239,13 +5392,15 @@ OSMData PBFGraphParser::ParseWays(const boost::property_tree::ptree& pt,
       reader.close(); // Explicit close to get an exception in case of an error.
     });
 
-    // Thread pool for Lua processing.
+    // Thread pool for Lua processing and parsing the ways.
     std::vector<std::thread> lua_pool;
     lua_pool.reserve(lua_concurrency);
     for (size_t i = 0; i < lua_concurrency; ++i) {
-      lua_pool.emplace_back(std::thread([&lua_script, &buffer_queue] {
-        LuaTagTransform lua(lua_script);
-        const Tags empty_way_tags = lua.Transform(OSMType::kWay, 0, {});
+      lua_pool.emplace_back(std::thread([&pt, &lua_script, &buffer_queue] {
+        OSMData worker_osmdata{};
+        graph_parser worker(pt, worker_osmdata, lua_script);
+        const Tags empty_way_tags = worker.lua_.Transform(OSMType::kWay, 0, {});
+        std::vector<graph_parser::Way> transformed;
 
         while (true) {
           std::pair<osmium::memory::Buffer, std::promise<Ways>> buffer_promise;
@@ -5254,12 +5409,23 @@ OSMData PBFGraphParser::ParseWays(const boost::property_tree::ptree& pt,
             break; // End of the queue
           }
 
-          Ways transformed;
+          transformed.clear();
           for (const osmium::memory::Item& item : buffer_promise.first) {
-            graph_parser::transform_way(static_cast<const osmium::Way&>(item), lua, empty_way_tags,
-                                        transformed);
+            graph_parser::transform_way(static_cast<const osmium::Way&>(item), worker.lua_,
+                                        empty_way_tags, transformed);
           }
-          buffer_promise.second.set_value(std::move(transformed));
+
+          worker.last_way_ = 0;
+          for (const auto& way : transformed) {
+            worker.way(way);
+          }
+          Ways parsed = std::exchange(worker.parsed_ways_, {});
+          parsed.osmdata = std::exchange(worker_osmdata, OSMData{});
+          if (!transformed.empty()) {
+            parsed.first_way_id = transformed.front().osmid;
+            parsed.last_way_id = transformed.back().osmid;
+          }
+          buffer_promise.second.set_value(std::move(parsed));
         }
       }));
     }
@@ -5271,10 +5437,8 @@ OSMData PBFGraphParser::ParseWays(const boost::property_tree::ptree& pt,
         break; // End of the queue
       }
 
-      Ways transformed = future.get();
-      for (const auto& way : transformed) {
-        parser.way(way);
-      }
+      Ways parsed = future.get();
+      parser.append(parsed);
     }
 
     reader_thread.join();
@@ -5506,19 +5670,29 @@ void PBFGraphParser::ParseNodes(const boost::property_tree::ptree& pt,
   }
   parser.reset(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
 
-  // we need to sort the refs so that we can easily (sequentially) update them
-  // during node processing, we use memory mapping here because otherwise we aren't
-  // using much mem, the scoping makes sure to let it go when done sorting
   const auto concurrency =
       std::max<size_t>(1, pt.get<size_t>("concurrency", std::thread::hardware_concurrency()));
 
-  LOG_INFO("Sorting osm way node references by node id...");
-  {
-    sequence<OSMWayNode> way_nodes(way_nodes_file, false);
-    way_nodes.sort([](const OSMWayNode& a,
-                      const OSMWayNode& b) { return a.node.osmid_ < b.node.osmid_; },
-                   concurrency);
+  // Index the node ids the way nodes reference, so they can stay in way order
+  const size_t way_node_count = sequence<OSMWayNode>(way_nodes_file, false).size();
+  mem_map<OSMWayNode> way_nodes;
+  if (way_node_count > 0) {
+    way_nodes.map(way_nodes_file, way_node_count);
   }
+  LOG_INFO("Indexing osm way node references by node id...");
+  const WayNodeIndex index = BuildWayNodeIndex(way_nodes, concurrency);
+  const std::string node_coords_file = way_nodes_file + ".coords";
+  const std::string tagged_nodes_file = way_nodes_file + ".tagged";
+  mem_map<uint64_t> node_coords;
+  if (index.size() > 0) {
+    std::filesystem::remove(node_coords_file);
+    node_coords.create(node_coords_file, index.size());
+    std::fill_n(static_cast<uint64_t*>(node_coords), index.size(), kMissingCoords);
+  }
+  WayNodeIndex tagged_ranks(index.size());
+  tagged_ranks.reserve_all();
+  tagged_ranks.allocate();
+  auto tagged_sequence = std::make_unique<sequence<TaggedNode>>(tagged_nodes_file, true);
 
   // Parse node in all the input files. Skip any that are not marked from
   // being used in a way.
@@ -5526,11 +5700,13 @@ void PBFGraphParser::ParseNodes(const boost::property_tree::ptree& pt,
   LOG_INFO("Parsing nodes...");
   bool create = true;
   for (auto& file : input_files) {
-    // each time we parse nodes we have to run through the way nodes file from the beginning because
-    // because osm node ids are only sorted at the single pbf file level
-    parser.reset(nullptr, new sequence<OSMWayNode>(way_nodes_file, false), nullptr, nullptr, nullptr,
-                 nullptr, new sequence<OSMNodeLinguistic>(linguistic_node_file, create));
+    parser.reset(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                 new sequence<OSMNodeLinguistic>(linguistic_node_file, create));
     create = false;
+    parser.way_node_index_ = &index;
+    parser.node_coords_ = node_coords;
+    parser.tagged_ranks_ = &tagged_ranks;
+    parser.tagged_nodes_ = tagged_sequence.get();
     parser.current_way_node_index_ = parser.last_node_ = parser.last_way_ = parser.last_relation_ = 0;
 
     osmium::io::Reader reader(file, osmium::osm_entity_bits::node);
@@ -5543,24 +5719,31 @@ void PBFGraphParser::ParseNodes(const boost::property_tree::ptree& pt,
   }
   uint64_t max_osm_id = parser.last_node_;
   parser.reset(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+  parser.way_node_index_ = nullptr;
+  parser.node_coords_ = nullptr;
+  parser.tagged_ranks_ = nullptr;
+  parser.tagged_nodes_ = nullptr;
+  tagged_ranks.finalize();
+  // Node ids start over in each input file, so the tagged nodes are only in rank order per file
+  tagged_sequence->sort([](const TaggedNode& a, const TaggedNode& b) { return a.rank < b.rank; },
+                        concurrency);
+  const size_t tagged_count = tagged_sequence->size();
+  tagged_sequence.reset();
+  mem_map<TaggedNode> tagged_nodes;
+  if (tagged_count > 0) {
+    tagged_nodes.map(tagged_nodes_file, tagged_count);
+  }
   LOG_INFO("Finished with " + std::to_string(osmdata.osm_node_count) +
            " nodes contained in routable ways");
 
-  // we need to sort the refs so that we easily iterate over them for building edges
-  // so we line them first by way index then by shape index of the node
-  LOG_INFO("Sorting osm way node references by way index and node shape index...");
-  {
-    sequence<OSMWayNode> way_nodes(way_nodes_file, false);
-    way_nodes.sort(
-        [](const OSMWayNode& a, const OSMWayNode& b) {
-          if (a.way_index == b.way_index) {
-            // TODO: if its equal we have screwed something up, should we check and throw here?
-            return a.way_shape_node_index < b.way_shape_node_index;
-          }
-          return a.way_index < b.way_index;
-        },
-        concurrency);
-  }
+  LOG_INFO("Filling osm way node references with their node data...");
+  FillWayNodes(way_nodes, index, node_coords, tagged_ranks, tagged_nodes, parser.empty_node_,
+               concurrency, osmdata);
+  way_nodes.unmap();
+  node_coords.unmap();
+  tagged_nodes.unmap();
+  std::filesystem::remove(node_coords_file);
+  std::filesystem::remove(tagged_nodes_file);
 
   // Some OSM extracts do not have changeset Ids. For these set the max changeset Id
   // to the max OSM Id

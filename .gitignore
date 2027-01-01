@@ -1,3 +1,7 @@
+# zstadler
+*:Zone.Identifier
+.*.swp
+
 # editor temporary / backup files
 *~
 

@@ -5,6 +5,7 @@
 #include <valhalla/mjolnir/osmlinguistic.h>
 #include <valhalla/mjolnir/uniquenames.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -2558,6 +2559,24 @@ struct OSMWay {
                        OSMLinguistic::DiffType type = OSMLinguistic::DiffType::kRight,
                        bool diff_names = false) const;
 
+  /**
+   * Replaces each name index with the index that a table has for it.
+   * @param  indexes  New name index for each current name index.
+   */
+  void remap_names(const std::vector<uint32_t>& indexes) {
+    constexpr size_t kBegin = offsetof(OSMWay, ref_index_);
+    constexpr size_t kEnd = offsetof(OSMWay, level_ref_index_) + sizeof(uint32_t);
+    static_assert(
+        kEnd - kBegin == 70 * sizeof(uint32_t) && kEnd == offsetof(OSMWay, duration_) &&
+            sizeof(OSMWay) == 320,
+        "Keep all name indexes in one block for remap_names, and take new fields from spare5_");
+    char* bytes = reinterpret_cast<char*>(this);
+    for (size_t offset = kBegin; offset < kEnd; offset += sizeof(uint32_t)) {
+      uint32_t* index = reinterpret_cast<uint32_t*>(bytes + offset);
+      *index = indexes[*index];
+    }
+  }
+
   // OSM way Id
   uint64_t osmwayid_;
 
@@ -2764,6 +2783,7 @@ struct OSMWay {
   uint8_t destination_only_hgv_forward_ : 1;
   uint8_t destination_only_hgv_backward_ : 1;
   uint8_t spare3_ : 4;
+  uint8_t spare5_[5];
 };
 
 } // namespace mjolnir

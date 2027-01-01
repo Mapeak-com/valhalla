@@ -990,7 +990,8 @@ void enhance(const boost::property_tree::ptree& mjolnir_config,
 
   // Config driven speed assignment
   auto speeds_config = mjolnir_config.get_optional<std::string>("default_speeds_config");
-  SpeedAssigner speed_assigner(speeds_config);
+  auto lua_speed = mjolnir_config.get<bool>("tracks_keep_lua_speed", false);
+  SpeedAssigner speed_assigner(speeds_config, lua_speed);
 
   // Get some things we need throughout
   enhancer_stats stats{std::numeric_limits<float>::min(), 0, 0, 0, 0, 0, 0, {}};
