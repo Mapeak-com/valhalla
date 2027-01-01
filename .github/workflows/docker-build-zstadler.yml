@@ -103,6 +103,16 @@ jobs:
     uses: ./.github/workflows/linux.yml
     secrets: inherit
 
+  all_tests:
+    needs: [format_lint, unit_tests, build_images, smoke_test, upstream_checks]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check that all tests succeeded
+        run: jq -e 'all(.[]; .result == "success")' <<< "$NEEDS"
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+
   publish:
     needs: [format_lint, unit_tests, build_images, smoke_test, upstream_checks]
     if: github.event_name != 'pull_request'

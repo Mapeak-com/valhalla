@@ -41,5 +41,6 @@ jobs:
           gh pr create --base mapeak --head "$branch" \
             --title "Merge valhalla/valhalla master ${short_sha}" \
             --body "Merges ${count} commits from [valhalla/valhalla master](https://github.com/valhalla/valhalla/commits/${upstream_sha}). Created by workflow run [#${{ github.run_id }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})."
+          gh pr merge "$branch" --auto --merge
         env:
           GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
